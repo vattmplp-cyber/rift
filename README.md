@@ -248,7 +248,7 @@ Rift runs this workflow locally with the selected tool-capable model. It asks th
 | `/init` | generate a RIFT.md project guide for agents |
 | `/restart` | relaunch rift and resume this session — pick up a fresh `/update` without losing your chat |
 | `/host [url]` | show or switch the model server — the type is auto-detected by probing (native Ollama, or OpenAI-compatible for vLLM/LM Studio/llama.cpp URLs like `http://host:8000/v1`); bare `/model` switches then resolve against it with the right protocol. Keyed endpoints belong in `providers` |
-| `/think [on\|off\|auto\|<level>]` | thinking mode and reasoning effort. Levels `minimal`/`low`/`medium`/`high`/`xhigh`/`max` (a level implies thinking on) map to each provider's own syntax — Ollama's graded `think`, OpenAI/DeepSeek `reasoning_effort` + `thinking` toggle, Anthropic-format `output_config.effort`. Servers with fewer grades map between them (DeepSeek: low/medium→high, xhigh→max); servers that reject the params get one clean retry without them. Also `--effort <level>` / `"effort"` in config |
+| `/think [on\|off\|auto\|<level>]` | thinking mode and reasoning effort. Levels `none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max` map to each provider's own syntax. `none` explicitly opts out where the provider supports it; the empty/model-default state leaves effort unset. Other levels imply thinking on. Adapters translate to Ollama's `think`, OpenAI/DeepSeek `reasoning_effort` + `thinking` toggle, or Anthropic-format `output_config.effort`. Servers with fewer grades map between them (DeepSeek: low/medium→high, xhigh→max); servers that reject the params get one clean retry without them. Also `--effort <level>` / `"effort"` in config |
 | `/export` | save the transcript as markdown |
 | `/share` | export the transcript as one **self-contained HTML page** — inline CSS, no scripts, no external assets; user/assistant bubbles, thinking and tool calls as collapsible sections, nothing truncated. Written as `rift-share-<timestamp>.html`; with the `gh` CLI on PATH it prints the `gh gist create` one-liner (never auto-uploads) |
 | `/theme [name]` | browse (interactive picker) or switch the color theme. 13 built-in: `dark`, `light`, `mono` (terminal-native) plus 10 truecolor palettes with their own text/background/border colors — `dracula`, `nord`, `gruvbox`, `solarized-dark`, `solarized-light`, `tokyo-night`, `catppuccin`, `rose-pine`, `matrix`, `synthwave`. Persist with `"theme": "<name>"` in config |
@@ -400,7 +400,8 @@ Package reusable instructions as [Agent Skills](https://agentskills.io)-style `S
 
 ```
 .rift/skills/<name>/SKILL.md        # project (commit them)
-~/.config/rift/skills/<name>.md     # user-wide
+~/.config/rift/skills/<name>.md     # user-wide, config priority
+~/.agents/skills/<name>/SKILL.md    # native agent skills, fallback
 ```
 
 ```markdown
@@ -411,7 +412,7 @@ description: checklist to verify the project is ready for release
 1. Run the test suite ...
 ```
 
-Skills are listed to the model by name + description only (progressive disclosure — bodies stay out of context); the model loads one with its `skill` tool when relevant, or you invoke one directly with `/skill:<name> [task]` (they autocomplete in the `/` palette). `/skills` lists what's available.
+Discovery priority is project `.rift/skills/`, then `~/.config/rift/skills/`, then native `~/.agents/skills/`; earlier sources win duplicate names. Skills are listed to the model by name + description only (progressive disclosure — bodies stay out of context); the model loads one with its `skill` tool when relevant, or you invoke one directly with `/skill:<name> [task]` (they autocomplete in the `/` palette). `/skills` lists what's available.
 
 MCP server tools are exposed to the model as `<server>_<tool>`. A built-in deny list (sudo, `rm -rf /`, mkfs, …) always applies to shell commands.
 

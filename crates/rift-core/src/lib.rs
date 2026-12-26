@@ -28,14 +28,14 @@ pub use config::{
     ProviderConfig, TypeSafeConfig,
 };
 pub use lsp::{LspManager, LspSetting};
-pub use mcp::{McpClient, McpTool};
+pub use mcp::{McpClient, McpServerRuntime, McpTool};
 pub use permissions::{Decision, RuleSet};
 pub use persistent::PersistentTurn;
 pub use plugins::{
     commands_as_skills, load_plugins, register_tools as register_plugin_tools, Plugin,
 };
 pub use session::{SavedSession, SessionStore};
-pub use skills::{load_skills, skills_prompt_section, Skill, SkillTool};
+pub use skills::{filter_enabled_skills, load_skills, skills_prompt_section, Skill, SkillTool};
 pub use subagent::{launch_background, AgentPersona, AgentTool, SubAgentHandle};
 pub use swarm::{
     is_system_one_judge, judge_race, judge_swarm, judge_swarm_system_one, run_swarm, Candidate,

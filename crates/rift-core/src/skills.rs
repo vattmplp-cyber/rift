@@ -1,9 +1,8 @@
 //! Skills: capability packages following the Agent Skills standard (the
 //! SKILL.md convention used by pi, Claude Code, and others).
 //!
-//! Discovery: `.rift/skills/` in the project and `~/.config/rift/skills/`
-//! for the user — either `<name>/SKILL.md` or flat `<name>.md`. Project
-//! skills win on name collisions.
+//! Discovery order: project `.rift/skills/`, user `~/.config/rift/skills/`,
+//! then native `~/.agents/skills/`. Earlier sources win name collisions.
 //!
 //! Progressive disclosure: only name + description are listed in the system
 //! prompt; the model loads a skill's full body on demand with the `skill`
@@ -118,40 +117,69 @@ fn scan_dir(dir: &Path, out: &mut Vec<Skill>) {
     }
 }
 
-/// All skills visible from `cwd`: project `.rift/skills/` first (wins on
-/// name collisions), then the user-level `~/.config/rift/skills/`.
-pub fn load_skills(cwd: &Path) -> Vec<Skill> {
+/// All skills visible from `cwd`: project, config, then native agent skills.
+/// Earlier sources win name collisions.
+fn load_skills_from_roots(
+    cwd: &Path,
+    config_root: Option<&Path>,
+    home: Option<&Path>,
+) -> Vec<Skill> {
     let mut out = vec![];
     scan_dir(&cwd.join(".rift/skills"), &mut out);
-    if let Some(cfg) = crate::paths::config_dir() {
+    if let Some(cfg) = config_root {
         scan_dir(&cfg.join("rift/skills"), &mut out);
+    }
+    if let Some(home) = home {
+        scan_dir(&home.join(".agents/skills"), &mut out);
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
+}
+
+pub fn load_skills(cwd: &Path) -> Vec<Skill> {
+    let config = crate::paths::config_dir();
+    let home = crate::paths::home_dir();
+    load_skills_from_roots(cwd, config.as_deref(), home.as_deref())
+}
+
+pub fn filter_enabled_skills(skills: &[Skill], disabled: &[String]) -> Vec<Skill> {
+    skills
+        .iter()
+        .filter(|skill| !disabled.iter().any(|name| name == &skill.name))
+        .cloned()
+        .collect()
 }
 
 /// One-line-per-skill listing for the system prompt (progressive disclosure:
 /// bodies stay out of context until loaded).
 pub fn skills_prompt_section(skills: &[Skill]) -> String {
     let mut out = String::from(
-        "\n\nAvailable skills — packaged instructions for specific tasks. When one matches \
+        "\n\n<!-- RIFT_SKILLS_START -->\nAvailable skills — packaged instructions for specific tasks. When one matches \
          the user's request, load it with the skill tool and follow it:\n",
     );
     for s in skills {
         out.push_str(&format!("- {}: {}\n", s.name, s.description));
     }
+    out.push_str("<!-- RIFT_SKILLS_END -->");
     out
 }
 
 /// Model-facing loader for skill bodies.
+#[derive(Clone)]
 pub struct SkillTool {
-    skills: std::sync::Arc<Vec<Skill>>,
+    skills: std::sync::Arc<std::sync::RwLock<Vec<Skill>>>,
 }
 
 impl SkillTool {
     pub fn new(skills: Vec<Skill>) -> Self {
         Self {
-            skills: std::sync::Arc::new(skills),
+            skills: std::sync::Arc::new(std::sync::RwLock::new(skills)),
+        }
+    }
+
+    pub fn set_skills(&self, skills: Vec<Skill>) {
+        if let Ok(mut current) = self.skills.write() {
+            *current = skills;
         }
     }
 }
@@ -178,13 +206,14 @@ impl Tool for SkillTool {
             .get("name")
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow!("missing required string parameter 'name'"))?;
-        match self.skills.iter().find(|s| s.name == name) {
-            Some(s) => Ok(format!("--- SKILL: {} ---\n{}", s.name, s.body)),
+        let skills = self.skills.read().map_err(|_| anyhow!("skill catalog unavailable"))?;
+        match skills.iter().find(|skill| skill.name == name) {
+            Some(skill) => Ok(format!("--- SKILL: {} ---\n{}", skill.name, skill.body)),
             None => bail!(
                 "no skill named '{name}'. Available: {}",
-                self.skills
+                skills
                     .iter()
-                    .map(|s| s.name.as_str())
+                    .map(|skill| skill.name.as_str())
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
@@ -225,13 +254,76 @@ mod tests {
         )
         .unwrap();
 
-        let skills = load_skills(&dir);
+        let skills = load_skills_from_roots(&dir, None, None);
         assert_eq!(skills.len(), 2);
         assert_eq!(skills[0].name, "deploy");
         assert_eq!(skills[0].description, "ship the app");
         assert_eq!(skills[1].name, "haiku");
         assert!(skills[1].description.contains("Write a haiku"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn agents_skills_are_loaded_after_project_and_config_skills() {
+        let root = std::env::temp_dir().join(format!("rift-agents-skills-{}", std::process::id()));
+        let cwd = root.join("project");
+        let cfg = root.join("config");
+        let home = root.join("home");
+        for (dir, name) in [
+            (cwd.join(".rift/skills/local"), "local"),
+            (cfg.join("rift/skills/configured"), "configured"),
+            (home.join(".agents/skills/codex"), "codex"),
+        ] {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: {name} skill\n---\nbody"),
+            )
+            .unwrap();
+        }
+        for (directory, description) in [
+            (cwd.join(".rift/skills/shared"), "project copy"),
+            (cfg.join("rift/skills/shared"), "config copy"),
+            (home.join(".agents/skills/shared"), "native copy"),
+        ] {
+            std::fs::create_dir_all(&directory).unwrap();
+            std::fs::write(
+                directory.join("SKILL.md"),
+                format!(
+                    "---\nname: shared\ndescription: {description}\n---\n{description}"
+                ),
+            )
+            .unwrap();
+        }
+
+        let skills = load_skills_from_roots(&cwd, Some(&cfg), Some(&home));
+        let names: Vec<_> = skills.iter().map(|skill| skill.name.as_str()).collect();
+        assert_eq!(names, vec!["codex", "configured", "local", "shared"]);
+        let shared = skills.iter().find(|skill| skill.name == "shared").unwrap();
+        assert_eq!(shared.description, "project copy");
+        assert!(
+            skills
+                .iter()
+                .find(|skill| skill.name == "codex")
+                .unwrap()
+                .source
+                .ends_with(".agents/skills/codex/SKILL.md")
+        );
+        let filtered = filter_enabled_skills(&skills, &["codex".into()]);
+        assert_eq!(filtered.len(), 3);
+        assert!(!filtered.iter().any(|skill| skill.name == "codex"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn disabled_skills_are_filtered_from_model_catalog() {
+        let skill = Skill {
+            name: "hidden".into(),
+            description: "secret".into(),
+            body: "body".into(),
+            source: PathBuf::from("hidden/SKILL.md"),
+        };
+        assert!(filter_enabled_skills(&[skill], &["hidden".into()]).is_empty());
     }
 
     #[test]

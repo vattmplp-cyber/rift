@@ -214,22 +214,36 @@ fn build_request(req: &ChatRequest) -> AnthropicRequest {
         })
         .collect();
 
-    // Thinking: only ever send `adaptive` — `disabled` 400s on Fable-tier
-    // models and `budget_tokens` 400s on Opus 4.7+, while omitting the field
-    // is accepted everywhere. `display: summarized` so rift can show it.
-    // A set effort implies thinking on.
-    let thinking = (req.think == Some(true) || req.effort.is_some())
-        .then(|| json!({"type": "adaptive", "display": "summarized"}));
+    // Anthropic has no `effort: "none"` value. Use the model-specific
+    // thinking-off mode instead: Sonnet 5.5 accepts `between_tools` (no
+    // up-front thinking), while Haiku 5.5 / Opus 5 accept `disabled`.
+    // Other models may reject `disabled` or keep thinking always on; in that
+    // case the API error is surfaced rather than silently ignoring "none".
+    let thinking_off = req.effort.as_deref() == Some("none");
+    let explicit_effort = req.effort.as_deref().filter(|effort| *effort != "none");
+    let adaptive_thinking = req.think == Some(true) || explicit_effort.is_some();
+    let thinking = if thinking_off {
+        let model = req.model.to_ascii_lowercase();
+        let off_type = if model.contains("sonnet-5-5") {
+            "between_tools"
+        } else {
+            "disabled"
+        };
+        Some(json!({"type": off_type}))
+    } else if adaptive_thinking {
+        Some(json!({"type": "adaptive", "display": "summarized"}))
+    } else {
+        None
+    };
 
-    // Effort levels ride the Anthropic-format output_config (DeepSeek's
-    // dual-API syntax); omitted entirely unless the user set one.
-    let output_config = req.effort.as_ref().map(|e| json!({"effort": e}));
+    // Anthropic's effort enum has no "none" value; omit it and translate all
+    // other levels without changing their provider-native meanings.
+    let output_config = explicit_effort.map(|effort| json!({"effort": effort}));
 
-    // Adaptive-thinking models reject sampling params; only pass temperature
-    // through when thinking is off.
+    // Anthropic rejects sampling params whenever a thinking mode is present.
     let temperature = match thinking {
         Some(_) => None,
-        None => req.options.as_ref().and_then(|o| o.temperature),
+        None => req.options.as_ref().and_then(|options| options.temperature),
     };
 
     AnthropicRequest {
@@ -704,6 +718,27 @@ mod tests {
         assert!(assistant_blocks
             .iter()
             .any(|b| b["type"] == "tool_use" && b["id"] == "toolu_1"));
+    }
+
+    #[test]
+    fn none_uses_explicit_anthropic_thinking_off_mode() {
+        let mut req = neutral_request(vec![Message::user("hi")]);
+        req.think = Some(false);
+        req.effort = Some("none".into());
+        let built = build_request(&req);
+        assert_eq!(built.thinking.as_ref().unwrap()["type"], "disabled");
+        assert!(built.output_config.is_none());
+        assert!(built.temperature.is_none());
+    }
+
+    #[test]
+    fn none_uses_between_tools_for_claude_sonnet_5_5() {
+        let mut req = neutral_request(vec![Message::user("hi")]);
+        req.model = "claude-sonnet-5-5".into();
+        req.effort = Some("none".into());
+        let built = build_request(&req);
+        assert_eq!(built.thinking.as_ref().unwrap()["type"], "between_tools");
+        assert!(built.output_config.is_none());
     }
 
     #[test]

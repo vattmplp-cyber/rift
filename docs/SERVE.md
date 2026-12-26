@@ -40,7 +40,7 @@ stdin EOF → process exits (in-flight turn cancelled, session saved)
 | command | fields | notes |
 |---|---|---|
 | `hello` | `edit_review`: bool, `approve`?: bool | Capability handshake. Idempotent; send once at spawn. Answered with a `capabilities` event. `approve` (added in 2.7.0, optional) sets approval mode as part of the handshake — before anything can prompt — so a consumer that opens in auto-approve never flashes a question it would have suppressed a moment later. Untrusted project-plugin prompts are deferred to this handshake for the same reason. |
-| `prompt` | `text`: string, `persistent`?: bool | Starts a turn. Rejected with a `warning` event while a turn is running. Text beginning `/skill:<name> [task]` expands that skill (or plugin command) exactly like the TUI. An unknown name produces a warning. The optional flag overrides the `--persistent` launch default for this turn. |
+| `prompt` | `text`: string, `images`?: [data URL], `persistent`?: bool | Starts a turn. `images` is an optional array of PNG/JPEG/WebP/GIF/BMP base64 data URLs (up to 8 images, each URL capped at 17 MiB (desktop raw-file limit: 12 MiB)); accepted images become `Message.images` on the user message. Rejected with a `warning` event while a turn is running. Text beginning `/skill:<name> [task]` expands that skill (or plugin command) exactly like the TUI. An unknown name produces a warning. The optional flag overrides the `--persistent` launch default for this turn. |
 | `steer` | `text`: string | Send feedback to an active persistent turn. Wakes a timed wait immediately. An ordinary tool already running can finish. Empty input and steering outside a persistent turn produce warnings. |
 | `answer` | `id`: number, `text`: string | Answers a pending `ask` by id. Unknown ids are ignored. |
 | `edit_decision` | `id`: number, `apply`: bool, `content`?: string | Decides a pending `edit_review`. `apply:true` writes `content` (the accepted-hunk subset the reviewer assembled) or, when `content` is absent, the proposal verbatim. `apply:false` rejects. |
@@ -53,6 +53,8 @@ stdin EOF → process exits (in-flight turn cancelled, session saved)
 | `compact` | — | Runs prune + history summarization while idle; emits refreshed `context`. Rejected during a turn. |
 | `set_tools_enabled` | `enabled`: bool | Includes or omits tool schemas from subsequent requests; acknowledged by `tools_changed`. Rejected during a turn. |
 | `set_auto_compact_threshold` | `value`: number | Sets automatic compaction trigger (0.50–0.95 of `num_ctx`); acknowledged by `auto_compact_threshold_changed`. |
+| `set_skill_enabled` | `name`: string, `enabled`: bool | Enables or disables one discovered skill. Disabled skills are removed from both the model-facing skill catalogue and the `skill` loader tool; acknowledged by `skills_changed`. |
+| `set_mcp_servers` | `servers`: [{`name`,`enabled`,`config`}] | Replaces the desktop-managed MCP server set. Each config uses `command`, `args`, `env`, and optional `url`/`headers`; enabled servers start immediately, disabled/removed servers release their client and child process. Rejected with a warning during a turn; acknowledged by `mcp_status`. |
 
 Unknown commands produce a `warning` event; malformed JSON lines likewise.
 Feature-detect via `commands` in `ready` rather than probing — an unknown
@@ -86,11 +88,13 @@ Session and status:
 
 | event | fields | notes |
 |---|---|---|
-| `ready` | `model`, `session`, `cwd`, `version`, `protocol_version`, `num_ctx`, `approve`, `tools_enabled`, `auto_compact_threshold`, `skills`: [{`name`,`description`}], `commands`: [string] | First event after spawn. `skills` (added in 2.0, additive) lists what `/skill:<name>` prompts can invoke — skills and plugin commands — so consumers can offer completion. `commands` (added in 2.6.3, additive) is the command set this build accepts — gate optional UI (model picker, live switch) on it. `approve` (added in 2.6.6, additive) is the approval mode rift started with (config + `--approve`), so a consumer's toggle opens in the right state. |
+| `ready` | `model`, `session`, `cwd`, `version`, `protocol_version`, `num_ctx`, `approve`, `tools_enabled`, `auto_compact_threshold`, `skills`: [{`name`,`description`,`source`,`enabled`}], `mcp`: [server status], `commands`: [string] | First event after spawn. `skills` (added in 2.0, additive) lists what `/skill:<name>` prompts can invoke — skills and plugin commands — so consumers can offer completion. `commands` (added in 2.6.3, additive) is the command set this build accepts — gate optional UI (model picker, live switch) on it. `approve` (added in 2.6.6, additive) is the approval mode rift started with (config + `--approve`), so a consumer's toggle opens in the right state. `skills` includes the discovered catalogue for the skills manager; `source` is the SKILL.md path and `enabled` is its current state. `mcp` lists configured server status and editable connection config. |
 | `capabilities` | `protocol_version`, `edit_review`, `approve` | Acknowledges `hello` with the effective capability set. `approve` (added in 2.6.6) echoes the current approval mode. |
 | `context` | `used`, `limit`, `source` | Context occupancy; source is `exact` for provider prompt usage or `calibrated` for the running estimate. Emitted at startup, after inferences/tool steps and after compaction. |
 | `tools_changed` | `enabled` | Effective all-tools switch state. |
 | `auto_compact_threshold_changed` | `value` | Effective auto-compaction threshold. |
+| `skills_changed` | `name`, `enabled` | A skill toggle was applied and persisted by the consumer. |
+| `mcp_status` | `items`: [{`name`,`enabled`,`state`,`tools`,`error`,`config`}] | Current MCP server state; `state` is `running`, `stopped`, or `error`. `config` contains the connection settings so the consumer can reopen the manager. |
 | `sessions` | `items`: [{`path`, `title`, `saved_at`, `cwd`, `model`, `turns`}] | Answer to `list_sessions` (added in 2.4, additive). Every saved session, newest first; `title` is the first user message, `saved_at` a Unix timestamp. Reopen one with `--resume <path>`. |
 | `models` | `models`: [string], `current` | Answer to `list_models` (added in 2.6.3, additive). Every reachable model in `set_model`-ready form; `current` is the addressable name of the model in use. |
 | `model_changed` | `model`, `num_ctx`, `note` | A `set_model` succeeded (added in 2.6.3, additive): same conversation, new model. `note` describes any context-budget adjustment (may be empty); a `context` event follows with the fresh gauge. |

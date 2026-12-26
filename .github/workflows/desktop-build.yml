@@ -1,18 +1,16 @@
 name: desktop-build
 
-# Phase 1 builds the Windows all-in-one NSIS installer with the Rift CLI bundled.
-# Artifact upload is required: a green job without an NSIS installer is a failure.
-# The workspace test, Clippy and fmt gates run before the CLI sidecar build.
-# Keep every new AgentEvent consumer covered before producing a downloadable installer.
-# Final formatting pass follows the workspace tests and Clippy gates.
-# It runs on push to this feature branch and can also be started manually.
+# Windows all-in-one NSIS installer. One push per feat/** branch; concurrent
+# builds for the same branch are cancelled so only the newest commit consumes minutes.
 on:
   workflow_dispatch:
   push:
-    branches: [feat/polystrata-desktop-phase1]
+    branches: ["feat/**"]
     paths: ["desktop/**", "crates/**", "Cargo.toml", "Cargo.lock", ".github/workflows/desktop-build.yml"]
-  pull_request:
-    paths: ["desktop/**", ".github/workflows/desktop-build.yml"]
+
+concurrency:
+  group: desktop-build-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -48,12 +46,18 @@ jobs:
       - name: Check formatting
         run: cargo fmt --check
 
+      - name: Check desktop formatting
+        run: cargo fmt --manifest-path desktop/src-tauri/Cargo.toml --check
+
       - name: build Rift CLI sidecar (Windows)
         if: runner.os == 'Windows'
         run: |
           cargo build --release -p rift-tui
           New-Item -ItemType Directory -Force desktop/src-tauri/binaries | Out-Null
           Copy-Item target/release/rift.exe desktop/src-tauri/binaries/rift.exe
+
+      - name: Run desktop backend tests
+        run: cargo test --manifest-path desktop/src-tauri/Cargo.toml
 
       - uses: Swatinem/rust-cache@v2
         with:

@@ -23,9 +23,10 @@ desktop/
   ui/            static frontend — no framework, no build step
     index.html   shell + per-tab template
     app.js       serve-event renderer (ported from the VS Code webview) + shell
+    modules/     attachments, skills, MCP and context-popover ES modules
     style.css    theme layer + ported transcript styles
   src-tauri/     the Tauri app
-    src/main.rs  process manager, folder picker, file index, settings
+    src/main.rs  process manager, attachment picker/image reader, FFmpeg helper
 ```
 
 ## Features
@@ -40,13 +41,26 @@ desktop/
 - **Everything the serve protocol streams**: thinking, tool activity (boxed
   and capped), applied-diff cards, plan checklist, sub-agent lanes,
   ask prompts, context gauge, turn stats.
+- **Attachments**: `+`, drag/drop and Ctrl+V; images are sent as data URLs,
+  while documents and code remain local path references. Video attachments can
+  extract preview frames through a local FFmpeg executable.
+- **Skills manager**: discover project `.rift/skills`, user
+  `~/.config/rift/skills` and native `~/.agents/skills`; toggle each skill On/Off.
+- **MCP manager**: add/edit/remove/toggle stdio or Streamable HTTP servers,
+  view state and tool counts, with presets for desktop-commander and Playwright.
 - **@file mentions** (workspace index from the Rust side) and `/skill:`
   completion, identical to the VS Code chat.
 - **Model switching** that keeps the conversation (`set_model`), model list
   from every configured provider (`list_models`).
 - Light/dark theme, settings for binary path / server URL / model /
-  num_ctx / temperature / effort / max iterations. Providers, permissions,
-  hooks and the rest live in rift's own config file, as always.
+  num_ctx / temperature / reasoning effort / max iterations. The reasoning
+  profile is Auto (Qwen4 options when the model name contains `qwen4`),
+  Universal, or Qwen4. `model default` leaves effort unset; `none` explicitly
+  opts out where the provider supports it.
+- The prefilled PolyStrata URL (`http://127.0.0.1:8089/v1`), Qwen4 model and
+  `120000` context window are editable starter values, not hard-coded limits.
+  Any compatible server, model and context size can be entered. Providers,
+  permissions, hooks and the rest live in rift's own config file, as always.
 
 ## Requirements
 

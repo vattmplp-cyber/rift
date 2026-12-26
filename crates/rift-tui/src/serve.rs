@@ -48,8 +48,8 @@
 
 use anyhow::Result;
 use rift_core::{
-    Agent, AgentEvent, AskRequest, EditReviewReply, EditReviewRequest, ProviderConfig,
-    SessionStore, TurnStats,
+    mcp::McpServerConfig, Agent, AgentEvent, AskRequest, EditReviewReply, EditReviewRequest,
+    ProviderConfig, SessionStore, TurnStats,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -79,6 +79,8 @@ const COMMANDS: &[&str] = &[
     "compact",
     "set_tools_enabled",
     "set_auto_compact_threshold",
+    "set_skill_enabled",
+    "set_mcp_servers",
 ];
 
 /// One event object per stdout line, flushed immediately — the consumer on
@@ -88,6 +90,53 @@ fn emit(v: Value) {
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{v}");
     let _ = out.flush();
+}
+
+fn valid_mcp_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn mcp_runtime_json(runtime: &rift_core::McpServerRuntime) -> Value {
+    json!({
+        "name": runtime.name,
+        "enabled": runtime.enabled,
+        "state": runtime.state(),
+        "tools": runtime.tools,
+        "error": runtime.error,
+        "config": {
+            "command": runtime.config.command,
+            "args": runtime.config.args,
+            "env": runtime.config.env,
+            "url": runtime.config.url,
+            "headers": runtime.config.headers,
+        }
+    })
+}
+
+fn validated_images(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|url| {
+            url.len() <= 17 * 1024 * 1024
+                && [
+                    "data:image/png;base64,",
+                    "data:image/jpeg;base64,",
+                    "data:image/webp;base64,",
+                    "data:image/gif;base64,",
+                    "data:image/bmp;base64,",
+                ]
+                .iter()
+                .any(|prefix| url.starts_with(prefix))
+        })
+        .take(8)
+        .map(str::to_string)
+        .collect()
 }
 
 fn event_json(ev: &AgentEvent) -> Value {
@@ -147,7 +196,13 @@ fn event_json(ev: &AgentEvent) -> Value {
         } => {
             json!({"event": "context", "used": used, "limit": limit, "source": source})
         }
-        AgentEvent::Usage { prompt_tokens, completion_tokens, cache_hits, reasoning_tokens, tokens_per_sec } => {
+        AgentEvent::Usage {
+            prompt_tokens,
+            completion_tokens,
+            cache_hits,
+            reasoning_tokens,
+            tokens_per_sec,
+        } => {
             json!({"event":"usage","prompt_tokens":prompt_tokens,"completion_tokens":completion_tokens,"cache_hits":cache_hits,"reasoning_tokens":reasoning_tokens,"tokens_per_sec":tokens_per_sec})
         }
         // --serve rejects prompts mid-turn, so nothing queues today; render
@@ -347,7 +402,9 @@ fn offer_plugin_trust(
 /// because the agent owns its `ToolCtx`, and routing through the same queue
 /// keeps it serialized with turns.
 enum ServeCmd {
-    Prompt(String, CancellationToken, Option<rift_core::PersistentTurn>),
+    Prompt(String, Vec<String>, CancellationToken, Option<rift_core::PersistentTurn>),
+    SetSkills(Vec<rift_core::Skill>),
+    SetMcpServers(Vec<(String, McpServerConfig, bool)>),
     Undo,
     /// The consumer answered a project-plugin trust ask with "trust":
     /// persist the approval and register the plugin's tools (and hooks)
@@ -370,6 +427,7 @@ pub async fn run_serve(
     model: String,
     resumed: Vec<rift_ollama::Message>,
     skills: Vec<rift_core::Skill>,
+    mut mcp_runtime: Vec<rift_core::McpServerRuntime>,
     pending_plugins: Vec<rift_core::Plugin>,
     host: String,
     providers: HashMap<String, ProviderConfig>,
@@ -402,6 +460,10 @@ pub async fn run_serve(
     // Captured before the agent moves: the ready event carries num_ctx and
     // an initial gauge so resumed sessions show their fill level up front.
     let (initial_used, num_ctx) = agent.context_usage();
+    let all_skills = skills.clone();
+    let mut active_skills = skills.clone();
+    let mut disabled_skills = std::collections::HashSet::<String>::new();
+    let initial_mcp = mcp_runtime.iter().map(mcp_runtime_json).collect::<Vec<_>>();
     // Startup approval mode (config + --approve), so the consumer's toggle
     // opens in the right state instead of guessing.
     let initial_approve = agent.ctx().approval_enabled();
@@ -413,7 +475,10 @@ pub async fn run_serve(
     let agent_task = tokio::spawn(async move {
         while let Some(cmd) = prompt_rx.recv().await {
             match cmd {
-                ServeCmd::Prompt(prompt, cancel, mode) => {
+                ServeCmd::Prompt(prompt, images, cancel, mode) => {
+                    if !images.is_empty() {
+                        agent.attach_images(images);
+                    }
                     if let Err(e) = agent.run_with_mode(&prompt, &turn_ev, &cancel, mode).await {
                         let _ = turn_ev.send(AgentEvent::Warning(format!("error: {e:#}")));
                         let _ = turn_ev.send(AgentEvent::Done(TurnStats::default()));
@@ -425,6 +490,65 @@ pub async fn run_serve(
                     // Compact while the consumer renders the reply, not mid-turn.
                     agent.idle_compact(&turn_ev).await;
                     // Post-compaction context gauge for the consumer's UI.
+                    let (used, limit) = agent.context_usage();
+                    let _ = turn_ev.send(AgentEvent::Context {
+                        used,
+                        limit,
+                        source: "calibrated".into(),
+                    });
+                }
+                ServeCmd::SetSkills(skills) => {
+                    agent.set_skills(skills);
+                }
+                ServeCmd::SetMcpServers(servers) => {
+                    for runtime in &mcp_runtime {
+                        agent.remove_tools_named(&runtime.tool_names);
+                    }
+                    mcp_runtime.clear();
+                    for (name, config, enabled) in servers {
+                        let mut runtime = rift_core::McpServerRuntime {
+                            name: name.clone(),
+                            config: config.clone(),
+                            enabled,
+                            client: None,
+                            tools: 0,
+                            tool_names: vec![],
+                            error: None,
+                        };
+                        if enabled {
+                            match rift_core::McpClient::spawn(&name, &config).await {
+                                Ok(client) => match client.list_tools().await {
+                                    Ok(tools) => {
+                                        runtime.tools = tools.len();
+                                        for info in tools {
+                                            let tool = rift_core::McpTool::new(
+                                                client.clone(),
+                                                info,
+                                            );
+                                            runtime
+                                                .tool_names
+                                                .push(rift_core::Tool::name(&tool).to_string());
+                                            agent.register_tool(Box::new(tool));
+                                        }
+                                        runtime.client = Some(client);
+                                    }
+                                    Err(error) => {
+                                        runtime.error =
+                                            Some(format!("tools/list failed: {error:#}"));
+                                        runtime.client = Some(client);
+                                    }
+                                },
+                                Err(error) => {
+                                    runtime.error = Some(format!("start failed: {error:#}"));
+                                }
+                            }
+                        }
+                        mcp_runtime.push(runtime);
+                    }
+                    emit(json!({
+                        "event": "mcp_status",
+                        "items": mcp_runtime.iter().map(mcp_runtime_json).collect::<Vec<_>>()
+                    }));
                     let (used, limit) = agent.context_usage();
                     let _ = turn_ev.send(AgentEvent::Context {
                         used,
@@ -458,7 +582,10 @@ pub async fn run_serve(
                 ServeCmd::SetAutoCompactThreshold(threshold) => {
                     agent.set_auto_compact_threshold(threshold);
                     emit(
-                        json!({"event":"auto_compact_threshold_changed","value":agent.auto_compact_threshold()}),
+                        json!({
+                            "event": "auto_compact_threshold_changed",
+                            "value": agent.auto_compact_threshold()
+                        }),
                     );
                 }
                 ServeCmd::TrustPlugin(p) => {
@@ -565,7 +692,18 @@ pub async fn run_serve(
         "auto_compact_threshold": initial_auto_compact_threshold,
         // Skills + plugin commands invocable via a "/skill:<name> [task]"
         // prompt — listed so consumers can offer completion (additive v1).
-        "skills": skills.iter().map(|s| json!({"name": s.name, "description": s.description})).collect::<Vec<_>>(),
+        "skills": all_skills
+            .iter()
+            .map(|skill| {
+                json!({
+                    "name": skill.name,
+                    "description": skill.description,
+                    "source": skill.source.display().to_string(),
+                    "enabled": !disabled_skills.contains(&skill.name)
+                })
+            })
+            .collect::<Vec<_>>(),
+        "mcp": initial_mcp,
         // Feature detection (additive v1): the command set this build
         // accepts, so consumers gate UI on what's actually there instead
         // of probing (unknown commands warn into the user's chat).
@@ -723,8 +861,15 @@ pub async fn run_serve(
                     }
                     Some("steer") => {
                         let text = v["text"].as_str().unwrap_or("").trim();
-                        if text.is_empty() || !steering.as_ref().is_some_and(|s| s.send(text.to_owned()).is_ok()) {
-                            emit(json!({"event":"warning","text":"steering requires text and an active persistent turn"}));
+                        if text.is_empty()
+                            || !steering
+                                .as_ref()
+                                .is_some_and(|sender| sender.send(text.to_owned()).is_ok())
+                        {
+                            emit(json!({
+                                "event": "warning",
+                                "text": "steering requires text and an active persistent turn"
+                            }));
                         }
                     }
                     Some("prompt") => {
@@ -745,7 +890,10 @@ pub async fn run_serve(
                             );
                         }
                         if busy {
-                            emit(json!({"event": "warning", "text": "turn in progress — cancel it or wait for done"}));
+                            emit(json!({
+                                "event": "warning",
+                                "text": "turn in progress — cancel it or wait for done"
+                            }));
                             continue;
                         }
                         // `/skill:<name> [task]` expands exactly like the
@@ -756,8 +904,11 @@ pub async fn run_serve(
                                 Some((n, t)) => (n, t.trim()),
                                 None => (rest, ""),
                             };
-                            let Some(s) = skills.iter().find(|s| s.name == name) else {
-                                emit(json!({"event": "warning", "text": format!("unknown skill '{name}'")}));
+                            let Some(s) = active_skills.iter().find(|s| s.name == name) else {
+                                emit(json!({
+                                    "event": "warning",
+                                    "text": format!("unknown skill '{name}'")
+                                }));
                                 continue;
                             };
                             let task = if task.is_empty() {
@@ -767,9 +918,11 @@ pub async fn run_serve(
                             };
                             text = format!(
                                 "Follow this skill's instructions.\n\n--- SKILL: {} ---\n{}\n--- END SKILL ---\n\nTask: {task}",
-                                s.name, s.body
+                                s.name,
+                                s.body
                             );
                         }
+                        let images = validated_images(&v["images"]);
                         let cancel = CancellationToken::new();
                         current_cancel = Some(cancel.clone());
                         busy = true;
@@ -777,7 +930,8 @@ pub async fn run_serve(
                             enabled: v["persistent"].as_bool().unwrap_or(persistent.enabled),
                             ..persistent
                         };
-                        let _ = prompt_tx.send(ServeCmd::Prompt(text, cancel, mode.begin(&mut steering)));
+                        let mode = mode.begin(&mut steering);
+                        let _ = prompt_tx.send(ServeCmd::Prompt(text, images, cancel, mode));
                     }
                     Some("answer") => {
                         let id = v["id"].as_u64().unwrap_or(0);
@@ -815,7 +969,10 @@ pub async fn run_serve(
                         // Mid-turn undo would race the agent's own writes;
                         // the TUI has the same restriction (input is modal).
                         if busy {
-                            emit(json!({"event": "warning", "text": "turn in progress — cancel it or wait before undoing"}));
+                            emit(json!({
+                                "event": "warning",
+                                "text": "turn in progress — cancel it or wait before undoing"
+                            }));
                             continue;
                         }
                         let _ = prompt_tx.send(ServeCmd::Undo);
@@ -839,40 +996,149 @@ pub async fn run_serve(
                             emit(event);
                         });
                     }
+                    Some("set_skill_enabled") => {
+                        let Some(name) = v["name"]
+                            .as_str()
+                            .filter(|name| !name.trim().is_empty())
+                        else {
+                            emit(json!({
+                                "event": "warning",
+                                "text": "set_skill_enabled needs a skill name"
+                            }));
+                            continue;
+                        };
+                        let Some(enabled) = v["enabled"].as_bool() else {
+                            emit(json!({
+                                "event": "warning",
+                                "text": "set_skill_enabled needs a boolean enabled field"
+                            }));
+                            continue;
+                        };
+                        if !all_skills.iter().any(|skill| skill.name == name) {
+                            emit(json!({
+                                "event": "warning",
+                                "text": format!("unknown skill '{name}'")
+                            }));
+                            continue;
+                        }
+                        if enabled {
+                            disabled_skills.remove(name);
+                        } else {
+                            disabled_skills.insert(name.to_string());
+                        }
+                        let disabled: Vec<String> = disabled_skills.iter().cloned().collect();
+                        active_skills = rift_core::filter_enabled_skills(&all_skills, &disabled);
+                        let _ = prompt_tx.send(ServeCmd::SetSkills(active_skills.clone()));
+                        emit(json!({"event":"skills_changed","name":name,"enabled":enabled}));
+                    }
+                    Some("set_mcp_servers") => {
+                        if busy {
+                            emit(json!({
+                                "event": "warning",
+                                "text": "cannot change MCP servers while a turn is running"
+                            }));
+                            continue;
+                        }
+                        let Some(items) = v["servers"].as_array() else {
+                            emit(json!({
+                                "event": "warning",
+                                "text": "set_mcp_servers needs a servers array"
+                            }));
+                            continue;
+                        };
+                        let mut servers = Vec::new();
+                        let mut seen_names = std::collections::HashSet::new();
+                        let mut invalid = None;
+                        for item in items {
+                            let Some(name) = item["name"]
+                                .as_str()
+                                .filter(|name| valid_mcp_name(name))
+                            else {
+                                invalid = Some(
+                                    "MCP server names may contain only letters, digits, '-' and '_'"
+                                        .to_string(),
+                                );
+                                break;
+                            };
+                            if !seen_names.insert(name.to_string()) {
+                                invalid = Some(format!("duplicate MCP server name '{name}'"));
+                                break;
+                            }
+                            let enabled = item["enabled"].as_bool().unwrap_or(true);
+                            let config = match serde_json::from_value::<McpServerConfig>(
+                                item["config"].clone(),
+                            ) {
+                                Ok(config) => config,
+                                Err(error) => {
+                                    invalid = Some(format!(
+                                        "invalid MCP config for '{name}': {error}"
+                                    ));
+                                    break;
+                                }
+                            };
+                            servers.push((name.to_string(), config, enabled));
+                        }
+                        if let Some(error) = invalid {
+                            emit(json!({"event":"warning","text":error}));
+                            continue;
+                        }
+                        let _ = prompt_tx.send(ServeCmd::SetMcpServers(servers));
+                    }
                     Some("compact") => {
                         if busy {
-                            emit(json!({"event":"warning","text":"cannot compact while a turn is running"}));
+                            emit(json!({
+                                "event": "warning",
+                                "text": "cannot compact while a turn is running"
+                            }));
                         } else {
                             let _ = prompt_tx.send(ServeCmd::Compact);
                         }
                     }
                     Some("set_tools_enabled") => {
                         let Some(enabled) = v["enabled"].as_bool() else {
-                            emit(json!({"event":"warning","text":"set_tools_enabled needs a boolean 'enabled' field"}));
+                            emit(json!({
+                                "event": "warning",
+                                "text": "set_tools_enabled needs a boolean 'enabled' field"
+                            }));
                             continue;
                         };
                         if busy {
-                            emit(json!({"event":"warning","text":"cannot change tools while a turn is running"}));
+                            emit(json!({
+                                "event": "warning",
+                                "text": "cannot change tools while a turn is running"
+                            }));
                         } else {
                             let _ = prompt_tx.send(ServeCmd::SetToolsEnabled(enabled));
                         }
                     }
                     Some("set_auto_compact_threshold") => {
-                        let Some(value) = v["value"].as_f64().filter(|v| (0.50..=0.95).contains(v)) else {
-                            emit(json!({"event":"warning","text":"auto_compact_threshold must be between 0.50 and 0.95"}));
+                        let Some(value) = v["value"]
+                            .as_f64()
+                            .filter(|value| (0.50..=0.95).contains(value))
+                        else {
+                            emit(json!({
+                                "event": "warning",
+                                "text": "auto_compact_threshold must be between 0.50 and 0.95"
+                            }));
                             continue;
                         };
                         let _ = prompt_tx.send(ServeCmd::SetAutoCompactThreshold(value));
                     }
                     Some("set_model") => {
                         let Some(name) = v["model"].as_str().filter(|s| !s.trim().is_empty()) else {
-                            emit(json!({"event": "warning", "text": "set_model needs a 'model' field"}));
+                            emit(json!({
+                                "event": "warning",
+                                "text": "set_model needs a 'model' field"
+                            }));
                             continue;
                         };
                         // Mid-turn switches would change the model under the
                         // running turn's feet; the TUI has the same guard.
                         if busy {
-                            emit(json!({"event": "warning", "text": "turn in progress — cancel it or wait before switching models"}));
+                            emit(json!({
+                                "event": "warning",
+                                "text": "turn in progress — cancel it or wait before switching models"
+                            }));
                             continue;
                         }
                         let _ = prompt_tx.send(ServeCmd::SetModel(name.trim().to_string()));
@@ -884,13 +1150,19 @@ pub async fn run_serve(
                     // untouched — deny still refuses, ask still prompts.
                     Some("set_approval") => {
                         let Some(approve) = v["approve"].as_bool() else {
-                            emit(json!({"event": "warning", "text": "set_approval needs a boolean 'approve' field"}));
+                            emit(json!({
+                                "event": "warning",
+                                "text": "set_approval needs a boolean 'approve' field"
+                            }));
                             continue;
                         };
                         ctl.set_approval(approve);
                         emit(json!({"event": "approval_changed", "approve": approve}));
                     }
-                    _ => emit(json!({"event": "warning", "text": format!("unknown cmd (expected {})", COMMANDS.join("/"))})),
+                    _ => emit(json!({
+                        "event": "warning",
+                        "text": format!("unknown cmd (expected {})", COMMANDS.join("/"))
+                    })),
                 }
             }
         }
@@ -912,6 +1184,105 @@ pub async fn run_serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct CompactTestProvider;
+
+    #[async_trait::async_trait]
+    impl rift_ollama::Provider for CompactTestProvider {
+        fn base_url(&self) -> &str {
+            "test://compact"
+        }
+
+        async fn tags(&self) -> anyhow::Result<Vec<rift_ollama::ModelEntry>> {
+            Ok(vec![])
+        }
+        async fn show(&self, _model: &str) -> anyhow::Result<rift_ollama::ModelCapabilities> {
+            Ok(rift_ollama::ModelCapabilities::default())
+        }
+        async fn chat_stream(
+            &self,
+            _request: &rift_ollama::ChatRequest,
+            _on_delta: &mut (dyn FnMut(rift_ollama::StreamDelta) + Send),
+        ) -> anyhow::Result<rift_ollama::ChatOutcome> {
+            Ok(rift_ollama::ChatOutcome {
+                message: rift_ollama::Message {
+                    role: rift_ollama::Role::Assistant,
+                    content: "## Goal\ncompact test summary".into(),
+                    thinking: None,
+                    tool_calls: vec![],
+                    tool_name: None,
+                    tool_call_id: None,
+                    provider_data: None,
+                    images: vec![],
+                },
+                done_reason: Some("stop".into()),
+                stats: rift_ollama::ChatStats::default(),
+                truncation_suspected: false,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn compact_command_produces_post_compaction_context_event() {
+        use std::sync::Arc;
+        let mut agent = rift_core::Agent::new(
+            Arc::new(CompactTestProvider),
+            rift_core::AgentConfig::default(),
+            rift_core::ToolRegistry::standard(),
+            rift_core::ToolCtx::new(std::env::temp_dir()),
+            "system prompt".into(),
+        );
+        let assistant = |content: &str| rift_ollama::Message {
+            role: rift_ollama::Role::Assistant,
+            content: content.into(),
+            thinking: None,
+            tool_calls: vec![],
+            tool_name: None,
+            tool_call_id: None,
+            provider_data: None,
+            images: vec![],
+        };
+        agent.messages = vec![
+            rift_ollama::Message::system("system prompt"),
+            rift_ollama::Message::user("first turn"),
+            assistant("first answer"),
+            rift_ollama::Message::user("second turn"),
+            assistant("second answer"),
+        ];
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        agent.compact_now(&tx).await.unwrap();
+        assert!(COMMANDS.contains(&"compact"));
+        let context = loop {
+            match rx.try_recv() {
+                Ok(AgentEvent::Context {
+                    used,
+                    limit,
+                    source,
+                }) => break Some((used, limit, source)),
+                Ok(_) => continue,
+                Err(_) => break None,
+            }
+        };
+        let (used, limit, source) = context.expect("manual compact must emit a context event");
+        assert!(limit > 0);
+        assert!(used > 0);
+        assert_eq!(source, "calibrated");
+        assert!(
+            agent
+                .messages
+                .iter()
+                .any(|message| message.content.contains("Earlier conversation was compacted"))
+        );
+        let event = event_json(&AgentEvent::Context {
+            used,
+            limit,
+            source,
+        });
+        assert_eq!(event["event"], "context");
+        assert_eq!(event["used"], used);
+        assert_eq!(event["limit"], limit);
+        assert_eq!(event["source"], "calibrated");
+    }
 
     #[tokio::test]
     async fn models_event_reports_model_selected_during_discovery() {
@@ -937,6 +1308,25 @@ mod tests {
                 "event": "models", "models": ["kimi/kimi-for-coding"], "current": "openai/new-model"
             })
         );
+    }
+
+    #[test]
+    fn serve_accepts_only_supported_image_data_urls() {
+        let got = validated_images(&json!([
+            "data:image/png;base64,AAAA",
+            "data:text/plain;base64,BBBB",
+            "https://example.invalid/image.png",
+            "data:image/webp;base64,CCCC"
+        ]));
+        assert_eq!(got, vec!["data:image/png;base64,AAAA", "data:image/webp;base64,CCCC"]);
+    }
+
+    #[test]
+    fn mcp_names_are_safe_for_tool_namespacing() {
+        assert!(valid_mcp_name("desktop-commander"));
+        assert!(valid_mcp_name("playwright_1"));
+        assert!(!valid_mcp_name("bad/name"));
+        assert!(!valid_mcp_name(""));
     }
 
     #[test]
@@ -1154,6 +1544,8 @@ mod tests {
             "compact",
             "set_tools_enabled",
             "set_auto_compact_threshold",
+            "set_skill_enabled",
+            "set_mcp_servers",
         ] {
             assert!(
                 COMMANDS.contains(&cmd),

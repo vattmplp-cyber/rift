@@ -998,6 +998,16 @@ impl ToolRegistry {
         self.tools.push(tool);
     }
 
+    /// Remove one dynamically managed tool.
+    pub fn remove_named(&mut self, name: &str) {
+        self.tools.retain(|tool| tool.name() != name);
+    }
+
+    /// Remove all tools registered by a namespaced MCP server.
+    pub fn remove_prefix(&mut self, prefix: &str) {
+        self.tools.retain(|tool| !tool.name().starts_with(prefix));
+    }
+
     /// Keep only the named tools (persona whitelists). Unknown names are
     /// ignored — a typo narrows the set rather than erroring the spawn.
     pub fn retain_tools(&mut self, allowed: &[String]) {

@@ -99,6 +99,14 @@ impl OllamaClient {
     }
 }
 
+fn think_wire_value(effort: &str) -> Value {
+    if effort == "none" {
+        Value::Bool(false)
+    } else {
+        Value::String(effort.to_string())
+    }
+}
+
 #[async_trait]
 impl Provider for OllamaClient {
     fn base_url(&self) -> &str {
@@ -141,7 +149,7 @@ impl Provider for OllamaClient {
         // thinking on, so it wins over the bool.
         let mut body = serde_json::to_value(req).map_err(OllamaError::Json)?;
         if let Some(effort) = &req.effort {
-            body["think"] = serde_json::Value::String(effort.clone());
+            body["think"] = think_wire_value(effort);
         }
         // Vision attachments: the neutral form is data URLs; Ollama's native
         // `images` array wants bare base64.
@@ -232,5 +240,26 @@ impl Provider for OllamaClient {
             stats,
             truncation_suspected,
         })
+    }
+}
+
+
+#[cfg(test)]
+mod reasoning_tests {
+    use super::*;
+
+    #[test]
+    fn effort_none_sends_explicit_thinking_false() {
+        assert_eq!(think_wire_value("none"), Value::Bool(false));
+    }
+
+    #[test]
+    fn other_effort_levels_are_passed_through() {
+        for effort in ["minimal", "low", "medium", "high", "xhigh", "max"] {
+            assert_eq!(
+                think_wire_value(effort),
+                Value::String(effort.to_string())
+            );
+        }
     }
 }

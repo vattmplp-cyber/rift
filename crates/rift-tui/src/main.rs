@@ -19,7 +19,8 @@ use clap::{Parser, Subcommand};
 use rift_anthropic::AnthropicClient;
 use rift_core::{
     run_swarm, Agent, AgentConfig, AgentEvent, AskRequest, AskUserTool, Candidate, Config,
-    McpClient, McpTool, ProviderConfig, SessionStore, Swarm, ToolCtx, ToolRegistry,
+    McpClient, McpServerRuntime, McpTool, ProviderConfig, SessionStore, SkillTool, Swarm,
+    ToolCtx, ToolRegistry,
 };
 use rift_ollama::{OllamaClient, Provider};
 use rift_openai::OpenAiClient;
@@ -656,14 +657,18 @@ async fn main() -> Result<()> {
     // config entries run without prompting.
     let mut registry = ToolRegistry::standard();
     let mut mcp_status: Vec<(String, usize)> = vec![];
+    let mut mcp_runtime: Vec<McpServerRuntime> = vec![];
     let user_mcp = config.mcp.iter().map(|(n, s)| (n, s, false));
     let project_mcp = config.project_mcp.iter().map(|(n, s)| (n, s, true));
     for (name, server_cfg, from_project) in user_mcp.chain(project_mcp) {
+        let mut enabled = true;
+        let mut trust_error = None;
         if from_project && !rift_core::mcp_entry_trusted(name, server_cfg) {
             let cmdline = server_cfg.target();
             if interactive && confirm_mcp(name, cmdline.trim()) {
                 if let Err(e) = rift_core::trust_mcp_entry(name, server_cfg) {
                     eprintln!("warning: could not persist MCP approval: {e:#}");
+                    trust_error = Some(format!("could not persist project trust: {e:#}"));
                 }
             } else {
                 let hint = if interactive {
@@ -674,23 +679,46 @@ async fn main() -> Result<()> {
                 eprintln!(
                     "mcp '{name}' skipped: defined in project .rift.json and not yet trusted{hint}"
                 );
-                continue;
+                enabled = false;
+                trust_error = Some("project MCP has not been trusted".into());
             }
         }
-        match McpClient::spawn(name, server_cfg).await {
-            Ok(mcp) => match mcp.list_tools().await {
-                Ok(tools) => {
-                    let count = tools.len();
-                    for info in tools {
-                        registry.register(Box::new(McpTool::new(mcp.clone(), info)));
+        let mut runtime = McpServerRuntime {
+            name: name.clone(),
+            config: server_cfg.clone(),
+            enabled,
+            client: None,
+            tools: 0,
+            tool_names: vec![],
+            error: trust_error,
+        };
+        if enabled {
+            match McpClient::spawn(name, server_cfg).await {
+                Ok(mcp) => match mcp.list_tools().await {
+                    Ok(tools) => {
+                        runtime.tools = tools.len();
+                        for info in tools {
+                            let tool = McpTool::new(mcp.clone(), info);
+                            runtime.tool_names.push(rift_core::Tool::name(&tool).to_string());
+                            registry.register(Box::new(tool));
+                        }
+                        mcp_status.push((name.clone(), runtime.tools));
+                        runtime.client = Some(mcp);
+                        eprintln!("mcp '{name}': {} tool(s) registered", runtime.tools);
                     }
-                    mcp_status.push((name.clone(), count));
-                    eprintln!("mcp '{name}': {count} tool(s) registered");
+                    Err(error) => {
+                        runtime.error = Some(format!("tools/list failed: {error:#}"));
+                        runtime.client = Some(mcp);
+                        eprintln!("warning: mcp '{name}' tools/list failed: {error:#}");
+                    }
+                },
+                Err(error) => {
+                    runtime.error = Some(format!("start failed: {error:#}"));
+                    eprintln!("warning: mcp '{name}' failed to start: {error:#}");
                 }
-                Err(e) => eprintln!("warning: mcp '{name}' tools/list failed: {e:#}"),
-            },
-            Err(e) => eprintln!("warning: mcp '{name}' failed to start: {e:#}"),
+            }
         }
+        mcp_runtime.push(runtime);
     }
 
     // Elicitation: in interactive mode the model gets an ask_user tool wired
@@ -816,18 +844,22 @@ async fn main() -> Result<()> {
         }
     }
     skills.sort_by(|a, b| a.name.cmp(&b.name));
-    if !skills.is_empty() {
+    let skill_tool = if skills.is_empty() {
+        None
+    } else {
+        let tool = SkillTool::new(skills.clone());
         prompt_text.push_str(&rift_core::skills_prompt_section(&skills));
-        registry.register(Box::new(rift_core::SkillTool::new(skills.clone())));
+        registry.register(Box::new(tool.clone()));
         eprintln!(
             "skills: {}",
             skills
                 .iter()
-                .map(|s| s.name.as_str())
+                .map(|skill| skill.name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ")
         );
-    }
+        Some(tool)
+    };
 
     // Sub-agents: the agent tool needs a provider handle to build child
     // agents. Installed on the root ctx only — children get a bare ctx, so
@@ -883,6 +915,9 @@ async fn main() -> Result<()> {
 
     let mut agent = Agent::new(client, cfg, registry, ctx, prompt_text);
     agent.set_auto_compact_threshold(auto_compact_threshold);
+    if let Some(skill_tool) = skill_tool {
+        agent.set_skill_tool(skill_tool);
+    }
 
     // Opt-in turn traces (--trace / RIFT_TRACE). A bad path is a warning,
     // not a startup failure — tracing must never block actual work.
@@ -972,6 +1007,7 @@ async fn main() -> Result<()> {
             model_addr,
             resumed_messages,
             skills,
+            mcp_runtime,
             pending_plugins,
             host,
             config.providers.clone(),

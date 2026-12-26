@@ -27,7 +27,9 @@
         <div id="session-list"></div>
       </div>
       <div id="sidebar-foot">
-        <button id="btn-settings" data-tip="Settings — rift binary, model server, defaults">⚙ Settings</button>
+        <button id="btn-skills" data-tip="Manage skills available to the model">Skills</button>
+        <button id="btn-mcp" data-tip="Manage Model Context Protocol servers">MCP</button>
+        <button id="btn-settings" data-tip="Settings — rift binary, model server, defaults">Settings</button>
         <button id="btn-theme" data-tip="Toggle light/dark theme">◐</button>
       </div>
     </aside>
@@ -82,13 +84,17 @@
       </div>
       <div class="messages"></div>
       <div class="composer">
+        <div class="attachment-strip hidden"></div>
         <div class="mention-popup hidden"></div>
-        <textarea class="input" rows="1"
-          placeholder="Ask rift… (@file attaches, Enter sends, Shift+Enter newline)"></textarea>
-        <button class="btn-tools" aria-label="Tools On/Off" aria-pressed="true" data-tip="Tools On: allow the model to call tools">Tools On</button>
-        <button class="btn-persistent" aria-label="Persistent mode" aria-pressed="false" data-tip="Persistent mode · work and verify for up to 24h. Can use more tokens. Tab sends feedback.">∞</button>
-        <button class="btn-send" data-tip="Send message (Enter)">➤</button>
-        <button class="btn-stop hidden" data-tip="Stop — cancel the turn in progress">■</button>
+        <div class="composer-row">
+          <button class="btn-attach" type="button" aria-label="Attach files" data-tip="Attach files, images, documents, audio or video">+</button>
+          <textarea class="input" rows="1"
+            placeholder="Ask rift… (@file attaches, Enter sends, Shift+Enter newline)"></textarea>
+          <button class="btn-tools" aria-label="Tools On/Off" aria-pressed="true" data-tip="Tools On: allow the model to call tools">Tools On</button>
+          <button class="btn-persistent" aria-label="Persistent mode" aria-pressed="false" data-tip="Persistent mode · work and verify for up to 24h. Can use more tokens. Tab sends feedback.">∞</button>
+          <button class="btn-send" data-tip="Send message (Enter)">➤</button>
+          <button class="btn-stop hidden" data-tip="Stop — cancel the turn in progress">■</button>
+        </div>
       </div>
       <div class="panel-footer">
         <select class="model-select" data-tip="Model — switching keeps the current conversation"></select>
@@ -107,13 +113,13 @@
       <label data-tip="Path to the rift executable — leave empty if 'rift' is on your PATH">
         <span>rift binary</span><input id="set-bin" placeholder="rift">
       </label>
-      <label data-tip="The model server rift talks to: an Ollama URL, or an OpenAI-style one ending in /v1 (vLLM). Empty = rift's own config">
+      <label data-tip="Any Ollama or OpenAI-compatible server URL. The prefilled PolyStrata endpoint is only a starter value.">
         <span>server URL</span><input id="set-host" placeholder="http://127.0.0.1:8089/v1">
       </label>
-      <label data-tip="Default model (empty = rift's own config)">
+      <label data-tip="Any model served by the selected endpoint. The prefilled Qwen4 name is only a starter value.">
         <span>model</span><input id="set-model" placeholder="Qwen4-35B-A3B">
       </label>
-      <label data-tip="Tokens of context requested per call (--num-ctx)">
+      <label data-tip="Context token budget for this session. 120000 is a starter value and can be changed.">
         <span>context window</span><input id="set-numctx" type="number" min="1024" step="1024" placeholder="120000">
       </label>
       <label data-tip="Optional API key. Passed only to the Rift child process environment; not saved to settings.json.">
@@ -125,18 +131,31 @@
       <label data-tip="Max agent-loop iterations (tool calls) per turn">
         <span>max iterations</span><input id="set-iters" type="number" min="1" placeholder="40">
       </label>
-      <label data-tip="How much thinking models reason before answering (--effort)">
+      <label data-tip="Choose the available reasoning-effort options. Auto uses Qwen4 levels only when the model name contains qwen4.">
+        <span>Reasoning profile</span>
+        <select id="set-reasoning-profile">
+          <option value="auto">Auto (model-aware)</option>
+          <option value="universal">Universal</option>
+          <option value="qwen4">Qwen4</option>
+        </select>
+      </label>
+      <label data-tip="model default leaves --effort unset; none explicitly disables thinking where the provider supports it.">
         <span>reasoning effort</span>
         <select id="set-effort">
+          <option value="">model default</option>
           <option value="none">none</option>
+          <option value="minimal">minimal</option>
           <option value="low">low</option>
+          <option value="medium">medium</option>
           <option value="high">high</option>
           <option value="xhigh">xhigh</option>
+          <option value="max">max</option>
         </select>
       </label>
       <div class="row">
         <button id="set-save" class="primary" data-tip="Save — applies to new sessions; running tabs keep their settings until restarted">Save</button>
       </div>
+      <p class="settings-note">The prefilled PolyStrata URL, Qwen4 model and 120000-token context are editable starter defaults, not provider restrictions. Use Universal for all reasoning levels or select the Qwen4 preset.</p>
       <p class="settings-note">The API key is kept in memory only and is not written to settings.json.</p>
     </div>
   </div>
@@ -157,6 +176,6 @@
   </div>
 
   <script src="highlight.min.js"></script>
-  <script src="app.js"></script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>

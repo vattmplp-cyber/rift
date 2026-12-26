@@ -25,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::compact;
 use crate::persistent::{PersistentTurn, SLEEP};
+use crate::skills::{skills_prompt_section, Skill, SkillTool};
 use crate::tools::{ToolCtx, ToolRegistry};
 use crate::trace::{FailureCounters, ToolTraceRecord, TraceWriter, TurnTrace};
 
@@ -42,8 +43,8 @@ pub struct AgentConfig {
     /// None = server default. Only set true after confirming the model has the
     /// "thinking" capability (otherwise Ollama returns a 400).
     pub think: Option<bool>,
-    /// Reasoning effort ("low"/"medium"/"high"/"max"/…) for models that
-    /// grade their thinking; None = server default. Implies thinking on.
+    /// Provider-specific reasoning effort. None = model default; "none" is
+    /// an explicit thinking opt-out, while other levels imply thinking on.
     pub effort: Option<String>,
     /// The prompt is known to be a work item (headless --prompt, swarm
     /// candidates): a turn that ends without any tool use always gets the
@@ -276,6 +277,8 @@ pub struct Agent {
     /// Image attachments (data URLs) queued for the NEXT turn's user
     /// message — @-mentioned images and --attach files land here.
     pending_images: Vec<String>,
+    /// Shared catalogue handle so desktop skill toggles update the loader tool.
+    skill_tool: Option<SkillTool>,
     /// Checkpoint per turn: (ctx turn number, message index of the turn's
     /// user message). /rewind pops these to restore files (via the edit
     /// journal) and truncate the conversation together.
@@ -304,6 +307,7 @@ impl Agent {
             trace: None,
             interrupted: false,
             pending_images: vec![],
+            skill_tool: None,
             turn_marks: vec![],
             queue: InputQueue::default(),
         }
@@ -385,6 +389,65 @@ impl Agent {
         self.registry.register(tool);
     }
 
+    /// Keep the shared skill catalogue created during startup.
+    pub fn set_skill_tool(&mut self, tool: SkillTool) {
+        self.skill_tool = Some(tool);
+    }
+
+    /// Replace the active skill list in both the system prompt and tool registry.
+    /// Disabled skills are absent from both model-facing surfaces.
+    pub fn set_skills(&mut self, skills: Vec<Skill>) {
+        let section = if skills.is_empty() {
+            String::new()
+        } else {
+            skills_prompt_section(&skills)
+        };
+
+        if let Some(system) = self
+            .messages
+            .iter_mut()
+            .find(|message| message.role == Role::System)
+        {
+            const START: &str = "<!-- RIFT_SKILLS_START -->";
+            const END: &str = "<!-- RIFT_SKILLS_END -->";
+            if let Some(start) = system.content.find(START) {
+                let replace_start = if system.content[..start].ends_with("\n\n") {
+                    start - 2
+                } else {
+                    start
+                };
+                if let Some(end_offset) = system.content[start..].find(END) {
+                    let replace_end = start + end_offset + END.len();
+                    system.content.replace_range(replace_start..replace_end, &section);
+                } else if !section.is_empty() {
+                    system.content.push_str(&section);
+                }
+            } else if !section.is_empty() {
+                system.content.push_str(&section);
+            }
+        }
+
+        self.registry.remove_named("skill");
+        if let Some(tool) = &self.skill_tool {
+            tool.set_skills(skills.clone());
+            if !skills.is_empty() {
+                self.registry.register(Box::new(tool.clone()));
+            }
+        }
+    }
+
+    /// Remove an exact set of dynamically managed tools.
+    pub fn remove_tools_named(&mut self, names: &[String]) {
+        for name in names {
+            self.registry.remove_named(name);
+        }
+    }
+
+    /// Remove dynamically managed tools belonging to one namespace.
+    pub fn remove_tools_with_prefix(&mut self, prefix: &str) {
+        self.registry.remove_prefix(prefix);
+    }
+
     pub fn registry(&self) -> &ToolRegistry {
         &self.registry
     }
@@ -408,9 +471,7 @@ impl Agent {
         } else {
             vec![]
         };
-        let overhead = compact::estimate_tokens(
-            &serde_json::to_string(&tools).unwrap_or_default(),
-        );
+        let overhead = compact::estimate_tokens(&serde_json::to_string(&tools).unwrap_or_default());
         let used = compact::estimate_prompt_tokens(&self.messages, overhead, self.calibration);
         (used, self.cfg.num_ctx)
     }
@@ -500,7 +561,9 @@ impl Agent {
             .filter(|m| m.role == Role::User)
             .count();
         if user_turns < 2 {
-            let _ = tx.send(AgentEvent::Info("not enough prior history to compact".into()));
+            let _ = tx.send(AgentEvent::Info(
+                "not enough prior history to compact".into(),
+            ));
             return Ok(());
         }
         let pruned = compact::prune_old_turns(&mut self.messages);
@@ -818,7 +881,11 @@ impl Agent {
                 } else {
                     self.cfg.think
                 },
-                effort: if mode.is_some() {
+                // Persistent mode clears ordinary fixed effort levels, but
+                // an explicit "none" remains a user-requested thinking opt-out.
+                effort: if self.cfg.effort.as_deref() == Some("none") {
+                    Some("none".into())
+                } else if mode.is_some() {
                     None
                 } else {
                     self.cfg.effort.clone()
@@ -1422,6 +1489,40 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         agent.compact_now(&tx).await.unwrap();
         assert!(matches!(rx.try_recv(), Ok(AgentEvent::Info(_))));
+    }
+
+    #[test]
+    fn reasoning_effort_levels_remain_provider_agnostic() {
+        assert_eq!(
+            EFFORT_LEVELS,
+            &["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+        );
+    }
+
+    #[test]
+    fn skill_toggles_update_prompt_and_model_tool_catalogue() {
+        let mut agent = Agent::new(
+            Arc::new(StubProvider),
+            AgentConfig::default(),
+            ToolRegistry::standard(),
+            ToolCtx::new(std::env::temp_dir()),
+            "system prompt".into(),
+        );
+        let skill = Skill {
+            name: "review".into(),
+            description: "review code".into(),
+            body: "Review the diff.".into(),
+            source: std::path::PathBuf::from(".rift/skills/review/SKILL.md"),
+        };
+        agent.set_skill_tool(SkillTool::new(vec![skill.clone()]));
+        agent.set_skills(vec![skill]);
+        assert!(agent.registry().names().iter().any(|name| name == "skill"));
+        assert!(agent.messages[0].content.contains("RIFT_SKILLS_START"));
+        assert!(agent.messages[0].content.contains("review: review code"));
+
+        agent.set_skills(vec![]);
+        assert!(!agent.registry().names().iter().any(|name| name == "skill"));
+        assert!(!agent.messages[0].content.contains("RIFT_SKILLS_START"));
     }
 
     #[test]

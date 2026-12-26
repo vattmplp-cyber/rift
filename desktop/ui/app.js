@@ -4,6 +4,11 @@
 // conversation. The shell (tabs, sidebar, modals) is desktop-only. No
 // frameworks: the serve protocol is small enough that direct DOM updates
 // stay clear.
+import { mountAttachments } from "./modules/attachments.js";
+import { mountContextPopover } from "./modules/context-popover.js";
+import { createSkillsManager } from "./modules/skills.js";
+import { createMcpManager } from "./modules/mcp.js";
+
 (function () {
   'use strict';
   const inv = window.__TAURI__.core.invoke;
@@ -159,12 +164,16 @@
     riftBin: '',
     host: '',
     model: '',
-    effort: 'high',
+    effort: '',
+    reasoningProfile: 'auto',
     numCtx: '120000',
     temperature: '',
     maxIterations: '',
     autoCompactThreshold: 0.85,
     toolsEnabled: true,
+    disabledSkills: [],
+    mcpServers: [],
+    mcpServersInitialized: false,
     theme: 'dark',
     recentProjects: [],
   };
@@ -178,9 +187,17 @@
       if (!settings.host) settings.host = 'http://127.0.0.1:8089/v1';
       if (!settings.model) settings.model = 'Qwen4-35B-A3B';
       if (!settings.numCtx) settings.numCtx = '120000';
-      if (!['none', 'low', 'high', 'xhigh'].includes(settings.effort)) settings.effort = 'high';
+      if (!['auto', 'universal', 'qwen4'].includes(settings.reasoningProfile)) {
+        settings.reasoningProfile = 'auto';
+      }
+      if (!['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(settings.effort)) {
+        settings.effort = '';
+      }
       settings.autoCompactThreshold = Math.min(0.95, Math.max(0.50, Number(settings.autoCompactThreshold) || 0.85));
       settings.toolsEnabled = settings.toolsEnabled !== false;
+      settings.disabledSkills = Array.isArray(settings.disabledSkills) ? settings.disabledSkills : [];
+      settings.mcpServers = Array.isArray(settings.mcpServers) ? settings.mcpServers : [];
+      settings.mcpServersInitialized = settings.mcpServersInitialized === true;
     } catch (e) {
       console.error('load_settings', e);
     }
@@ -218,6 +235,8 @@
 
   // ── Tabs ────────────────────────────────────────────────────────────────
   const tabs = new Map();
+  const skillsManager = createSkillsManager({ settings, saveSettings, getTabs: () => tabs.values() });
+  const mcpManager = createMcpManager({ settings, saveSettings, getTabs: () => tabs.values(), invoke: inv });
   let activeTabId = null;
   let nextTabNum = 1;
 
@@ -243,6 +262,7 @@
       this.persistent = false;
       this.sleeping = false;
       this.skills = [];
+      this.mcp = [];
       this.sessionPath = null;
       this.ctxUsed = null;
       this.ctxLimit = 0;
@@ -309,29 +329,14 @@
       this.statusEl = $('.status');
       this.ctxEl = $('.ctx');
       this.contextPopover = $('.context-popover');
+      this.contextUI = mountContextPopover(this.panel, this, settings, saveSettings);
       this.messages = $('.messages');
       this.input = $('.input');
       this.btnSend = $('.btn-send');
       this.btnStop = $('.btn-stop');
       this.btnTools = $('.btn-tools');
       this.btnPersistent = $('.btn-persistent');
-      this.ctxEl.addEventListener('click', () => {
-        const open = this.contextPopover.classList.toggle('hidden') === false;
-        this.ctxEl.setAttribute('aria-expanded', String(open));
-      });
-      $('.btn-compact').addEventListener('click', () => {
-        if (this.running && !this.busy && this.commands.includes('compact')) {
-          this.send({ cmd: 'compact' });
-        }
-      });
-      $('.auto-compact-threshold').value = String(Math.round(this.autoCompactThreshold * 100));
-      $('.auto-compact-threshold').addEventListener('change', (e) => {
-        this.autoCompactThreshold = Math.min(0.95, Math.max(0.50, Number(e.target.value) / 100));
-        settings.autoCompactThreshold = this.autoCompactThreshold;
-        saveSettings();
-        this.send({ cmd: 'set_auto_compact_threshold', value: this.autoCompactThreshold });
-        this.renderContextDetails();
-      });
+      this.attachments = mountAttachments(this, this.panel, inv, () => activeTabId === this.id);
       this.btnTools.addEventListener('click', () => {
         if (this.running && !this.busy && this.commands.includes('set_tools_enabled')) {
           this.send({ cmd: 'set_tools_enabled', enabled: !this.toolsEnabled });
@@ -405,6 +410,7 @@
     }
 
     close() {
+      this.attachments.dispose();
       inv('stop_rift', { tab: this.id }).catch(() => {});
       this.tabEl.remove();
       this.panel.remove();
@@ -471,13 +477,21 @@
     }
 
     submit() {
-      const text = this.input.value.trim();
-      if (!text) return;
+      const draft = this.input.value.trim();
+      const payload = this.attachments.getPayload();
+      const text = (draft + payload.suffix).trim();
+      if (!text && !payload.images.length) return;
       if (this.busy && !this.persistent) return;
+      if (this.busy && (payload.images.length || payload.suffix)) {
+        this.line('line-warn', '! Attachments can only be added to a new turn, not to a live steering message');
+        return;
+      }
       this.closeMention();
       this.ensureRunning();
-      this.userBubble(text);
-      this.send(this.busy ? { cmd: 'steer', text } : { cmd: 'prompt', text, persistent: this.persistent });
+      this.userBubble(text || '[Image attachment]');
+      if (this.busy) this.send({ cmd: 'steer', text });
+      else this.send({ cmd: 'prompt', text, images: payload.images, persistent: this.persistent });
+      this.attachments.clear();
       this.busy = true;
       this.input.value = '';
       this.autosize();
@@ -820,35 +834,10 @@
       this.renderCtx();
     }
     renderCtx() {
-      const { ctxUsed: used, ctxLimit: limit } = this;
-      if (!Number.isFinite(used) || !limit || !this.running) {
-        this.ctxEl.className = 'ctx hidden';
-        this.contextPopover.classList.add('hidden');
-        return;
-      }
-      const fmt = (n) => n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
-      const pct = Math.round((used * 100) / limit);
-      const estimate = this.ctxSource !== 'exact';
-      this.ctxEl.textContent = `${estimate ? '~' : ''}${fmt(used)} / ${fmt(limit)} (${pct}%)`;
-      this.ctxEl.className = 'ctx ' + (pct >= 85 ? 'ctx-high' : pct >= 60 ? 'ctx-mid' : 'ctx-low');
-      this.ctxEl.setAttribute('data-tip', `Context window: ${estimate ? 'estimated' : 'server reported'}`);
-      this.renderContextDetails();
+      this.contextUI.render(this);
     }
     renderContextDetails() {
-      const $ = (sel) => this.contextPopover.querySelector(sel);
-      const fmt = (n) => Number(n).toLocaleString();
-      const exact = this.ctxSource === 'exact';
-      $('.ctx-source').textContent = exact ? 'Exact · provider usage' : 'Estimated · calibrated';
-      $('.ctx-used').textContent = `${exact ? '' : '~'}${Number(this.ctxUsed).toLocaleString()} / ${Number(this.ctxLimit).toLocaleString()}`;
-      const value = (n) => Number.isFinite(Number(n)) && Number(n) > 0 ? fmt(n) : '—';
-      $('.ctx-prompt').textContent = value(this.usage.prompt_tokens);
-      $('.ctx-completion').textContent = value(this.usage.completion_tokens);
-      $('.ctx-cache').textContent = value(this.usage.cache_hits);
-      $('.ctx-reasoning').textContent = value(this.usage.reasoning_tokens);
-      $('.ctx-speed').textContent = Number(this.usage.tokens_per_sec) > 0 ? `${Number(this.usage.tokens_per_sec).toFixed(1)} tok/s` : '—';
-      $('.auto-compact-value').textContent = `${Math.round(this.autoCompactThreshold * 100)}%`;
-      $('.auto-compact-threshold').value = String(Math.round(this.autoCompactThreshold * 100));
-      $('.btn-compact').disabled = this.busy || !this.commands.includes('compact');
+      this.contextUI.render(this);
     }
     renderModels(models, current) {
       this.modelSelect.innerHTML = '';
@@ -871,6 +860,8 @@
           if (ev.num_ctx) this.ctxLimit = ev.num_ctx;
           if (ev.session) this.sessionPath = ev.session;
           this.skills = ev.skills || [];
+          this.mcp = ev.mcp || [];
+          mcpManager.adopt(this.mcp);
           this.commands = ev.commands || [];
           // Desktop settings are the source of truth for this UI preference.
           this.toolsEnabled = settings.toolsEnabled !== false;
@@ -878,6 +869,12 @@
           if (!this.commands.includes('steer')) this.persistent = false;
           if (this.commands.includes('set_tools_enabled')) this.send({ cmd: 'set_tools_enabled', enabled: this.toolsEnabled });
           if (this.commands.includes('set_auto_compact_threshold')) this.send({ cmd: 'set_auto_compact_threshold', value: this.autoCompactThreshold });
+          if (this.commands.includes('set_mcp_servers') && settings.mcpServersInitialized) {
+            this.send({ cmd: 'set_mcp_servers', servers: settings.mcpServers });
+          }
+          for (const name of settings.disabledSkills) {
+            if (this.skills.some((skill) => skill.name === name)) this.send({ cmd: 'set_skill_enabled', name, enabled: false });
+          }
           if (this.commands.includes('list_models')) this.send({ cmd: 'list_models' });
           this.send({ cmd: 'list_sessions' });
           this.line('line-info', `session ready · ${ev.model}`);
@@ -985,6 +982,15 @@
           settings.toolsEnabled = this.toolsEnabled;
           saveSettings();
           break;
+        case 'skills_changed':
+          if (ev.enabled) settings.disabledSkills = settings.disabledSkills.filter((name) => name !== ev.name);
+          else if (!settings.disabledSkills.includes(ev.name)) settings.disabledSkills.push(ev.name);
+          saveSettings();
+          break;
+        case 'mcp_status':
+          this.mcp = ev.items || [];
+          mcpManager.updateStatus(this.mcp);
+          break;
         case 'auto_compact_threshold_changed':
           if (Number.isFinite(ev.value)) {
             this.autoCompactThreshold = ev.value;
@@ -1043,6 +1049,10 @@
           this.busy = false;
           this.sleeping = false;
           this.closeTurnBlocks();
+          if (this.mcpSyncPending && this.commands.includes('set_mcp_servers')) {
+            this.mcpSyncPending = false;
+            this.send({ cmd: 'set_mcp_servers', servers: settings.mcpServers });
+          }
           for (const lane of this.agentLanes.values()) {
             if (!lane.done && !lane.tag.startsWith('task #')) this.finishLane(lane, '◼', false);
           }
@@ -1411,10 +1421,43 @@
     temperature: document.getElementById('set-temp'),
     maxIterations: document.getElementById('set-iters'),
     effort: document.getElementById('set-effort'),
+    reasoningProfile: document.getElementById('set-reasoning-profile'),
   };
   const apiKeyInput = document.getElementById('set-api-key');
+
+  function updateEffortOptions() {
+    const universal = ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+    const qwen4 = ['none', 'low', 'high', 'xhigh'];
+    const model = (fields.model.value || settings.model || '').trim();
+    const profile = fields.reasoningProfile.value || settings.reasoningProfile || 'auto';
+    const useQwen4 = profile === 'qwen4' || (profile === 'auto' && /qwen4/i.test(model));
+    const levels = useQwen4 ? qwen4 : universal;
+    const current = fields.effort.value;
+    const fallback = useQwen4 ? 'none' : '';
+    const selected = levels.includes(current) ? current : fallback;
+    fields.effort.replaceChildren();
+    for (const level of levels) {
+      const option = document.createElement('option');
+      option.value = level;
+      option.textContent = level || 'model default';
+      fields.effort.appendChild(option);
+    }
+    fields.effort.value = selected;
+  }
+
+  fields.reasoningProfile.addEventListener('change', updateEffortOptions);
+  fields.model.addEventListener('input', updateEffortOptions);
+  document.getElementById('btn-skills').addEventListener('click', () => {
+    const tab = tabs.get(activeTabId);
+    skillsManager.open(tab ? tab.skills : []);
+  });
+  document.getElementById('btn-mcp').addEventListener('click', () => {
+    const tab = tabs.get(activeTabId);
+    mcpManager.open(tab ? tab.mcp : []);
+  });
   document.getElementById('btn-settings').addEventListener('click', () => {
     for (const [k, el] of Object.entries(fields)) el.value = settings[k] ?? '';
+    updateEffortOptions();
     apiKeyInput.value = apiKey;
     settingsModal.classList.remove('hidden');
   });
@@ -1423,6 +1466,8 @@
   );
   document.getElementById('set-save').addEventListener('click', () => {
     for (const [k, el] of Object.entries(fields)) settings[k] = el.value.trim();
+    updateEffortOptions();
+    settings.effort = fields.effort.value;
     apiKey = apiKeyInput.value.trim();
     saveSettings();
     settingsModal.classList.add('hidden');

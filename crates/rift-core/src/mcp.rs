@@ -70,9 +70,60 @@ mod http_tests {
 }
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// On Windows, package-manager shims and explicit batch files must be
+/// launched by cmd.exe. The bool makes this helper testable on non-Windows CI.
+fn mcp_launch_spec(command: &str, args: &[String], windows: bool) -> (String, Vec<String>) {
+    // Parse both slash styles so the Windows launch path is testable on Unix.
+    let base = command
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(command)
+        .to_ascii_lowercase();
+    let ext = base
+        .rsplit_once('.')
+        .map(|(_, extension)| extension)
+        .unwrap_or("")
+        .to_string();
+    let needs_cmd = windows
+        && (matches!(ext.as_str(), "cmd" | "bat")
+            || matches!(base.as_str(), "npx" | "npm" | "pnpm" | "yarn"));
+    if !needs_cmd {
+        return (command.to_string(), args.to_vec());
+    }
+    let quote = |arg: &str| {
+        if arg.is_empty()
+            || arg.chars().any(|c| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '&' | '|' | '<' | '>' | '^' | '(' | ')' | '%' | '!' | '"'
+                    )
+            })
+        {
+            format!("\"{}\"", arg.replace('"', "\"\""))
+        } else {
+            arg.to_string()
+        }
+    };
+    let command_line = std::iter::once(command)
+        .chain(args.iter().map(String::as_str))
+        .map(quote)
+        .collect::<Vec<_>>()
+        .join(" ");
+    (
+        "cmd.exe".into(),
+        vec![
+            "/D".into(),
+            "/S".into(),
+            "/C".into(),
+            command_line,
+        ],
+    )
+}
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct McpServerConfig {
     /// Stdio transport: the command to spawn. Empty when `url` is set.
     #[serde(default)]
@@ -88,6 +139,29 @@ pub struct McpServerConfig {
     /// Extra HTTP headers for `url` servers (e.g. an Authorization bearer).
     #[serde(default)]
     pub headers: HashMap<String, String>,
+}
+
+#[derive(Clone)]
+pub struct McpServerRuntime {
+    pub name: String,
+    pub config: McpServerConfig,
+    pub enabled: bool,
+    pub client: Option<Arc<McpClient>>,
+    pub tools: usize,
+    pub tool_names: Vec<String>,
+    pub error: Option<String>,
+}
+
+impl McpServerRuntime {
+    pub fn state(&self) -> &'static str {
+        if !self.enabled {
+            "stopped"
+        } else if self.error.is_some() || self.client.is_none() {
+            "error"
+        } else {
+            "running"
+        }
+    }
 }
 
 impl McpServerConfig {
@@ -167,13 +241,22 @@ impl McpClient {
         if cfg.command.trim().is_empty() {
             bail!("MCP server '{name}' has neither a command nor a url");
         }
-        let mut child = Command::new(&cfg.command)
-            .args(&cfg.args)
+        let (program, args) = mcp_launch_spec(&cfg.command, &cfg.args, cfg!(windows));
+        let mut command = Command::new(&program);
+        command
+            .args(&args)
             .envs(&cfg.env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .kill_on_drop(true)
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.as_std_mut().creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = command
             .spawn()
             .with_context(|| format!("spawning MCP server '{name}' ({})", cfg.command))?;
         let stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
@@ -499,6 +582,28 @@ impl Tool for McpTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_batch_and_node_shims_use_cmd_exe() {
+        for command in [
+            "npx",
+            "npm",
+            "C:\\tools\\server.cmd",
+            "C:\\tools\\server.bat",
+        ] {
+            let args = vec!["-y".to_string(), "desktop-commander".to_string()];
+            let (program, launch_args) = mcp_launch_spec(command, &args, true);
+            assert_eq!(program, "cmd.exe");
+            assert_eq!(launch_args[0], "/D");
+            assert_eq!(launch_args[1], "/S");
+            assert_eq!(launch_args[2], "/C");
+            assert!(launch_args[3].contains(command));
+            assert!(launch_args[3].contains("desktop-commander"));
+        }
+        let (program, args) = mcp_launch_spec("node", &["server.js".into()], true);
+        assert_eq!(program, "node");
+        assert_eq!(args, vec!["server.js"]);
+    }
 
     #[test]
     fn tool_content_accepts_spec_and_bare_array_shapes() {
