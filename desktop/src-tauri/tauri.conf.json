@@ -24,9 +24,20 @@
   "bundle": {
     "active": true,
     "licenseFile": "../../LICENSE",
-    "targets": ["nsis", "dmg", "appimage", "deb"],
-    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "targets": [
+      "nsis",
+      "dmg",
+      "appimage",
+      "deb"
+    ],
+    "icon": [
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
     "shortDescription": "Rift — a fast coding agent for local models",
-    "longDescription": "Desktop shell for the rift coding agent: tabs, sessions, inline diff review, model switching — backed by the same rift binary and serve protocol as the TUI and VS Code extension."
+    "longDescription": "Desktop shell for the rift coding agent: tabs, sessions, inline diff review, model switching — backed by the same rift binary and serve protocol as the TUI and VS Code extension.",
+    "resources": {
+      "binaries/rift.exe": "rift.exe"
+    }
   }
 }
