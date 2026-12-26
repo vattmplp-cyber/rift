@@ -88,9 +88,9 @@ fn start_rift(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("could not start rift ({e}) — set the rift binary path in Settings"))?;
+    let mut child = cmd.spawn().map_err(|e| {
+        format!("could not start rift ({e}) — set the rift binary path in Settings")
+    })?;
     let stdin = child.stdin.take().ok_or("no stdin")?;
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let stderr = child.stderr.take().ok_or("no stderr")?;
@@ -121,7 +121,13 @@ fn start_rift(
                 if line.trim().is_empty() {
                     continue;
                 }
-                let _ = app.emit("rift-event", RiftLine { tab: tab_id.clone(), line });
+                let _ = app.emit(
+                    "rift-event",
+                    RiftLine {
+                        tab: tab_id.clone(),
+                        line,
+                    },
+                );
             }
             // stdout closed — the process is gone (or going). Take our entry
             // out of the map (only ours: a restart may have replaced it),
@@ -138,12 +144,20 @@ fn start_rift(
             let code = p.child.wait().ok().and_then(|s| s.code());
             let _ = app.emit(
                 "rift-exit",
-                RiftExit { tab: tab_id, code, stderr: tail.lock().unwrap().join("\n") },
+                RiftExit {
+                    tab: tab_id,
+                    code,
+                    stderr: tail.lock().unwrap().join("\n"),
+                },
             );
         });
     }
 
-    procs.0.lock().unwrap().insert(tab, Proc { child, stdin, gen });
+    procs
+        .0
+        .lock()
+        .unwrap()
+        .insert(tab, Proc { child, stdin, gen });
     Ok(())
 }
 
@@ -151,7 +165,9 @@ fn start_rift(
 #[tauri::command]
 fn send_rift(procs: State<'_, Procs>, tab: String, line: String) -> Result<(), String> {
     let mut map = procs.0.lock().unwrap();
-    let proc = map.get_mut(&tab).ok_or("rift is not running for this tab")?;
+    let proc = map
+        .get_mut(&tab)
+        .ok_or("rift is not running for this tab")?;
     writeln!(proc.stdin, "{line}").map_err(|e| e.to_string())
 }
 
@@ -209,10 +225,10 @@ async fn pick_files(app: AppHandle) -> Option<Vec<String>> {
             .add_filter(
                 "Supported files",
                 &[
-                    "png", "jpg", "jpeg", "webp", "gif", "bmp", "pdf", "docx", "doc",
-                    "txt", "md", "json", "yaml", "yml", "rs", "js", "ts", "py", "go", "c",
-                    "cpp", "h", "cs", "java", "html", "css", "xml", "toml", "csv", "mp4",
-                    "mov", "mkv", "webm", "avi", "wav", "mp3", "m4a", "flac", "ogg",
+                    "png", "jpg", "jpeg", "webp", "gif", "bmp", "pdf", "docx", "doc", "txt", "md",
+                    "json", "yaml", "yml", "rs", "js", "ts", "py", "go", "c", "cpp", "h", "cs",
+                    "java", "html", "css", "xml", "toml", "csv", "mp4", "mov", "mkv", "webm",
+                    "avi", "wav", "mp3", "m4a", "flac", "ogg",
                 ],
             )
             .pick_files();
@@ -284,7 +300,10 @@ fn read_image_attachment(path: String) -> Result<String, String> {
 #[tauri::command]
 fn check_ffmpeg() -> bool {
     let mut command = Command::new("ffmpeg");
-    command.arg("-version").stdout(Stdio::null()).stderr(Stdio::null());
+    command
+        .arg("-version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -390,8 +409,17 @@ struct FileEntry {
 }
 
 const SKIP_DIRS: &[&str] = &[
-    "node_modules", ".git", "target", "dist", "build", "out", ".next",
-    "__pycache__", ".venv", "venv", "vendor",
+    "node_modules",
+    ".git",
+    "target",
+    "dist",
+    "build",
+    "out",
+    ".next",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "vendor",
 ];
 
 fn walk(root: &Path, dir: &Path, out: &mut Vec<String>, cap: usize, depth: usize) {
@@ -399,14 +427,18 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>, cap: usize, depth: usize
     if out.len() >= cap || depth > MAX_DEPTH {
         return;
     }
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         if out.len() >= cap {
             return;
         }
         // Never follow symlinks: a workspace may contain cycles or point
         // outside the selected project tree.
-        let Ok(kind) = entry.file_type() else { continue };
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
         if kind.is_symlink() {
             continue;
         }
@@ -480,7 +512,11 @@ fn query_files(dir: String, query: String) -> Vec<FileEntry> {
             .then(b.2.dir.cmp(&a.2.dir))
             .then(a.2.path.cmp(&b.2.path))
     });
-    scored.into_iter().take(50).map(|(_, _, e)| e.clone()).collect()
+    scored
+        .into_iter()
+        .take(50)
+        .map(|(_, _, e)| e.clone())
+        .collect()
 }
 
 fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -560,10 +596,8 @@ mod attachment_tests {
 
     #[test]
     fn image_data_url_encodes_png_bytes() {
-        let path = std::env::temp_dir().join(format!(
-            "rift-attachment-test-{}.png",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("rift-attachment-test-{}.png", std::process::id()));
         std::fs::write(&path, [1_u8, 2, 3, 4]).unwrap();
         let result = image_data_url(&path).unwrap();
         let _ = std::fs::remove_file(&path);
@@ -573,6 +607,8 @@ mod attachment_tests {
     #[test]
     fn image_data_url_rejects_non_image_extensions() {
         let path = std::env::temp_dir().join("rift-attachment-test.txt");
-        assert!(image_data_url(&path).unwrap_err().contains("unsupported image type"));
+        assert!(image_data_url(&path)
+            .unwrap_err()
+            .contains("unsupported image type"));
     }
 }
