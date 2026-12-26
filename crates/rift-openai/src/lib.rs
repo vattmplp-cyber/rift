@@ -349,9 +349,9 @@ struct OaiUsage {
     #[serde(default)]
     completion_tokens: u64,
     #[serde(default)]
-    prompt_tokens_details: OaiPromptTokensDetails,
+    prompt_tokens_details: Option<OaiPromptTokensDetails>,
     #[serde(default)]
-    completion_tokens_details: OaiCompletionTokensDetails,
+    completion_tokens_details: Option<OaiCompletionTokensDetails>,
 }
 
 #[derive(Default)]
@@ -416,8 +416,12 @@ fn apply_chunk(
         if u.completion_tokens > 0 {
             acc.completion_tokens = u.completion_tokens;
         }
-        acc.cache_hits = u.prompt_tokens_details.cached_tokens;
-        acc.reasoning_tokens = u.completion_tokens_details.reasoning_tokens;
+        if let Some(details) = u.prompt_tokens_details {
+            acc.cache_hits = details.cached_tokens;
+        }
+        if let Some(details) = u.completion_tokens_details {
+            acc.reasoning_tokens = details.reasoning_tokens;
+        }
     }
     let Some(choice) = chunk.choices.into_iter().next() else {
         return Ok(());
@@ -734,8 +738,8 @@ mod tests {
             "prompt_tokens_details": {"cached_tokens": 900},
             "completion_tokens_details": {"reasoning_tokens": 120}
         })).unwrap();
-        assert_eq!(usage.prompt_tokens_details.cached_tokens, 900);
-        assert_eq!(usage.completion_tokens_details.reasoning_tokens, 120);
+        assert_eq!(usage.prompt_tokens_details.unwrap().cached_tokens, 900);
+        assert_eq!(usage.completion_tokens_details.unwrap().reasoning_tokens, 120);
     }
 
     #[test]
