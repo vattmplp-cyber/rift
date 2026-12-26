@@ -1523,9 +1523,13 @@ mod tests {
         assert!(last.content.contains("wrap-up"));
         // The turn completed cleanly: a Done event, no budget-death warning.
         let mut saw_done = false;
+        let mut saw_tool_context = false;
         while let Ok(ev) = rx.try_recv() {
             match ev {
                 AgentEvent::Done(_) => saw_done = true,
+                AgentEvent::Context { source, .. } if source == "calibrated" => {
+                    saw_tool_context = true;
+                }
                 AgentEvent::Warning(w) => {
                     assert!(
                         !w.contains("without a final answer"),
@@ -1536,6 +1540,7 @@ mod tests {
             }
         }
         assert!(saw_done);
+        assert!(saw_tool_context, "context must be refreshed during tool turns");
     }
 
     /// Calls `ls` for the first `tool_rounds` calls (while tools are
