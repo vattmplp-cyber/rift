@@ -1445,7 +1445,7 @@ async fn run_headless(
                 }
                 // Headless runs one turn and exits — no gauge to keep fresh,
                 // and no input arrives mid-turn to queue.
-                AgentEvent::Context { .. } | AgentEvent::QueuedDelivered { .. } => {}
+                AgentEvent::Context { .. } | AgentEvent::Usage { .. } | AgentEvent::QueuedDelivered { .. } => {}
                 AgentEvent::Done(stats) => {
                     if in_thinking {
                         eprintln!("\x1b[0m");
