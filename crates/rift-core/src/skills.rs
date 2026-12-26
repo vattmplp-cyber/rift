@@ -206,7 +206,10 @@ impl Tool for SkillTool {
             .get("name")
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow!("missing required string parameter 'name'"))?;
-        let skills = self.skills.read().map_err(|_| anyhow!("skill catalog unavailable"))?;
+        let skills = self
+            .skills
+            .read()
+            .map_err(|_| anyhow!("skill catalog unavailable"))?;
         match skills.iter().find(|skill| skill.name == name) {
             Some(skill) => Ok(format!("--- SKILL: {} ---\n{}", skill.name, skill.body)),
             None => bail!(
@@ -289,9 +292,7 @@ mod tests {
             std::fs::create_dir_all(&directory).unwrap();
             std::fs::write(
                 directory.join("SKILL.md"),
-                format!(
-                    "---\nname: shared\ndescription: {description}\n---\n{description}"
-                ),
+                format!("---\nname: shared\ndescription: {description}\n---\n{description}"),
             )
             .unwrap();
         }
@@ -301,14 +302,12 @@ mod tests {
         assert_eq!(names, vec!["codex", "configured", "local", "shared"]);
         let shared = skills.iter().find(|skill| skill.name == "shared").unwrap();
         assert_eq!(shared.description, "project copy");
-        assert!(
-            skills
-                .iter()
-                .find(|skill| skill.name == "codex")
-                .unwrap()
-                .source
-                .ends_with(".agents/skills/codex/SKILL.md")
-        );
+        assert!(skills
+            .iter()
+            .find(|skill| skill.name == "codex")
+            .unwrap()
+            .source
+            .ends_with(".agents/skills/codex/SKILL.md"));
         let filtered = filter_enabled_skills(&skills, &["codex".into()]);
         assert_eq!(filtered.len(), 3);
         assert!(!filtered.iter().any(|skill| skill.name == "codex"));

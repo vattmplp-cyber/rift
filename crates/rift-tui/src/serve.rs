@@ -402,7 +402,12 @@ fn offer_plugin_trust(
 /// because the agent owns its `ToolCtx`, and routing through the same queue
 /// keeps it serialized with turns.
 enum ServeCmd {
-    Prompt(String, Vec<String>, CancellationToken, Option<rift_core::PersistentTurn>),
+    Prompt(
+        String,
+        Vec<String>,
+        CancellationToken,
+        Option<rift_core::PersistentTurn>,
+    ),
     SetSkills(Vec<rift_core::Skill>),
     SetMcpServers(Vec<(String, McpServerConfig, bool)>),
     Undo,
@@ -521,10 +526,8 @@ pub async fn run_serve(
                                     Ok(tools) => {
                                         runtime.tools = tools.len();
                                         for info in tools {
-                                            let tool = rift_core::McpTool::new(
-                                                client.clone(),
-                                                info,
-                                            );
+                                            let tool =
+                                                rift_core::McpTool::new(client.clone(), info);
                                             runtime
                                                 .tool_names
                                                 .push(rift_core::Tool::name(&tool).to_string());
@@ -561,8 +564,7 @@ pub async fn run_serve(
                         let _ = turn_ev.send(AgentEvent::Warning(format!(
                             "manual compaction failed: {e:#}"
                         )));
-                    } else if let Err(e) =
-                        store.save(&agent.cfg.model, &cwd_save, &agent.messages)
+                    } else if let Err(e) = store.save(&agent.cfg.model, &cwd_save, &agent.messages)
                     {
                         let _ = turn_ev.send(AgentEvent::Warning(format!(
                             "session save after compact failed: {e:#}"
@@ -581,12 +583,10 @@ pub async fn run_serve(
                 }
                 ServeCmd::SetAutoCompactThreshold(threshold) => {
                     agent.set_auto_compact_threshold(threshold);
-                    emit(
-                        json!({
-                            "event": "auto_compact_threshold_changed",
-                            "value": agent.auto_compact_threshold()
-                        }),
-                    );
+                    emit(json!({
+                        "event": "auto_compact_threshold_changed",
+                        "value": agent.auto_compact_threshold()
+                    }));
                 }
                 ServeCmd::TrustPlugin(p) => {
                     let key = rift_core::plugins::trust_key(&p);
@@ -1267,12 +1267,9 @@ mod tests {
         assert!(limit > 0);
         assert!(used > 0);
         assert_eq!(source, "calibrated");
-        assert!(
-            agent
-                .messages
-                .iter()
-                .any(|message| message.content.contains("Earlier conversation was compacted"))
-        );
+        assert!(agent.messages.iter().any(|message| message
+            .content
+            .contains("Earlier conversation was compacted")));
         let event = event_json(&AgentEvent::Context {
             used,
             limit,
@@ -1318,7 +1315,10 @@ mod tests {
             "https://example.invalid/image.png",
             "data:image/webp;base64,CCCC"
         ]));
-        assert_eq!(got, vec!["data:image/png;base64,AAAA", "data:image/webp;base64,CCCC"]);
+        assert_eq!(
+            got,
+            vec!["data:image/png;base64,AAAA", "data:image/webp;base64,CCCC"]
+        );
     }
 
     #[test]

@@ -19,8 +19,8 @@ use clap::{Parser, Subcommand};
 use rift_anthropic::AnthropicClient;
 use rift_core::{
     run_swarm, Agent, AgentConfig, AgentEvent, AskRequest, AskUserTool, Candidate, Config,
-    McpClient, McpServerRuntime, McpTool, ProviderConfig, SessionStore, SkillTool, Swarm,
-    ToolCtx, ToolRegistry,
+    McpClient, McpServerRuntime, McpTool, ProviderConfig, SessionStore, SkillTool, Swarm, ToolCtx,
+    ToolRegistry,
 };
 use rift_ollama::{OllamaClient, Provider};
 use rift_openai::OpenAiClient;
@@ -699,7 +699,9 @@ async fn main() -> Result<()> {
                         runtime.tools = tools.len();
                         for info in tools {
                             let tool = McpTool::new(mcp.clone(), info);
-                            runtime.tool_names.push(rift_core::Tool::name(&tool).to_string());
+                            runtime
+                                .tool_names
+                                .push(rift_core::Tool::name(&tool).to_string());
                             registry.register(Box::new(tool));
                         }
                         mcp_status.push((name.clone(), runtime.tools));

@@ -200,7 +200,6 @@ async fn pick_folder(app: AppHandle) -> Option<String> {
         .map(|p| p.to_string_lossy().to_string())
 }
 
-
 /// Native multi-file picker for attachments.
 #[tauri::command]
 async fn pick_files(app: AppHandle) -> Option<Vec<String>> {

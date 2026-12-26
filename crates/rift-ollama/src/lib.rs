@@ -243,7 +243,6 @@ impl Provider for OllamaClient {
     }
 }
 
-
 #[cfg(test)]
 mod reasoning_tests {
     use super::*;
@@ -256,10 +255,7 @@ mod reasoning_tests {
     #[test]
     fn other_effort_levels_are_passed_through() {
         for effort in ["minimal", "low", "medium", "high", "xhigh", "max"] {
-            assert_eq!(
-                think_wire_value(effort),
-                Value::String(effort.to_string())
-            );
+            assert_eq!(think_wire_value(effort), Value::String(effort.to_string()));
         }
     }
 }

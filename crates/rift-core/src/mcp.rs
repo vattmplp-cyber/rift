@@ -95,10 +95,7 @@ fn mcp_launch_spec(command: &str, args: &[String], windows: bool) -> (String, Ve
         if arg.is_empty()
             || arg.chars().any(|c| {
                 c.is_whitespace()
-                    || matches!(
-                        c,
-                        '&' | '|' | '<' | '>' | '^' | '(' | ')' | '%' | '!' | '"'
-                    )
+                    || matches!(c, '&' | '|' | '<' | '>' | '^' | '(' | ')' | '%' | '!' | '"')
             })
         {
             format!("\"{}\"", arg.replace('"', "\"\""))
@@ -113,12 +110,7 @@ fn mcp_launch_spec(command: &str, args: &[String], windows: bool) -> (String, Ve
         .join(" ");
     (
         "cmd.exe".into(),
-        vec![
-            "/D".into(),
-            "/S".into(),
-            "/C".into(),
-            command_line,
-        ],
+        vec!["/D".into(), "/S".into(), "/C".into(), command_line],
     )
 }
 pub const PROTOCOL_VERSION: &str = "2025-06-18";

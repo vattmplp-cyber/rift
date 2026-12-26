@@ -418,7 +418,9 @@ impl Agent {
                 };
                 if let Some(end_offset) = system.content[start..].find(END) {
                     let replace_end = start + end_offset + END.len();
-                    system.content.replace_range(replace_start..replace_end, &section);
+                    system
+                        .content
+                        .replace_range(replace_start..replace_end, &section);
                 } else if !section.is_empty() {
                     system.content.push_str(&section);
                 }
