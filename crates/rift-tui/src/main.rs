@@ -481,7 +481,8 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|| "gemma4:26b".to_string());
     let explicit_ctx = cli.num_ctx.or(config.num_ctx);
     let num_ctx = explicit_ctx.unwrap_or(32_768);
-    let auto_compact_threshold = cli.auto_compact_threshold
+    let auto_compact_threshold = cli
+        .auto_compact_threshold
         .or(config.auto_compact_threshold)
         .unwrap_or(0.85);
     if !(0.50..=0.95).contains(&auto_compact_threshold) {
@@ -1445,7 +1446,9 @@ async fn run_headless(
                 }
                 // Headless runs one turn and exits — no gauge to keep fresh,
                 // and no input arrives mid-turn to queue.
-                AgentEvent::Context { .. } | AgentEvent::Usage { .. } | AgentEvent::QueuedDelivered { .. } => {}
+                AgentEvent::Context { .. }
+                | AgentEvent::Usage { .. }
+                | AgentEvent::QueuedDelivered { .. } => {}
                 AgentEvent::Done(stats) => {
                     if in_thinking {
                         eprintln!("\x1b[0m");
