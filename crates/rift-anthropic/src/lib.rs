@@ -600,6 +600,8 @@ impl Provider for AnthropicClient {
             eval_count: acc.output_tokens,
             total_duration: 0,
             eval_duration: 0,
+            cache_hits: 0,
+            reasoning_tokens: 0,
         };
         // Context is fixed per model here — the server errors instead of
         // silently truncating, so front-truncation detection never applies.

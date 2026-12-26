@@ -3,8 +3,8 @@
 //! The startup check is deliberately quiet: at most one network call per
 //! 24h (cached in ~/.local/share/rift/update-check.json), a short timeout,
 //! and every failure path is a silent no-op — a local-first tool must never
-//! nag or stall because the machine is offline. RIFT_NO_UPDATE_CHECK=1
-//! disables it entirely.
+//! nag or stall because the machine is offline. The check is strictly opt-in
+//! via RIFT_UPDATE_CHECK=1.
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -12,7 +12,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
-const REPO: &str = "exYze/rift";
+const REPO: &str = "vattmplp-cyber/rift";
+
+fn update_check_enabled() -> bool {
+    std::env::var("RIFT_UPDATE_CHECK").as_deref() == Ok("1")
+}
 const CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
 
 fn release_target() -> Option<&'static str> {
@@ -91,7 +95,7 @@ fn now_secs() -> u64 {
 /// a TUI/headless run within 24h) recorded one. Never touches the network —
 /// `--version` and headless nudges must not stall an offline machine.
 pub fn cached_newer(current: &str) -> Option<String> {
-    if std::env::var_os("RIFT_NO_UPDATE_CHECK").is_some() {
+    if !update_check_enabled() {
         return None;
     }
     let cached: CheckCache =
@@ -103,7 +107,7 @@ pub fn cached_newer(current: &str) -> Option<String> {
 /// Returns the newer version string if one is available. Silent on every
 /// failure; hits the network at most once per 24h.
 pub async fn check_for_update(current: &str) -> Option<String> {
-    if std::env::var_os("RIFT_NO_UPDATE_CHECK").is_some() {
+    if !update_check_enabled() {
         return None;
     }
     let path = cache_path()?;

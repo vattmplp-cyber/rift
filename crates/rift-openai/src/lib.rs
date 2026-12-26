@@ -37,6 +37,11 @@ impl OpenAiClient {
         if !base.ends_with("/v1") {
             base = format!("{base}/v1");
         }
+        let api_key = api_key.or_else(|| {
+            std::env::var("RIFT_OPENAI_API_KEY")
+                .ok()
+                .filter(|key| !key.trim().is_empty())
+        });
         Self {
             base_url: base,
             api_key,
@@ -256,16 +261,17 @@ fn build_request(req: &ChatRequest) -> OaiRequest {
             include_usage: true,
         }),
         reasoning_effort: req.effort.clone(),
-        // Only an EXPLICIT user choice travels: unknown body fields are a
-        // 400 on some servers, and None means "server default" anyway.
-        thinking: req
-            .think
-            .map(|on| json!({"type": if on { "enabled" } else { "disabled" }})),
+        // none is an explicit opt-out, not the provider default.
+        thinking: if req.effort.as_deref() == Some("none") {
+            Some(json!({"type":"disabled"}))
+        } else {
+            req.think
+                .map(|on| json!({"type": if on { "enabled" } else { "disabled" }}))
+        },
         chat_template_kwargs: {
             let mut kw = serde_json::Map::new();
             if let Some(e) = &req.effort {
-                // A set effort implies thinking on.
-                kw.insert("thinking".into(), json!(true));
+                kw.insert("thinking".into(), json!(e != "none"));
                 kw.insert("reasoning_effort".into(), json!(e));
             } else if let Some(on) = req.think {
                 kw.insert("thinking".into(), json!(on));
@@ -324,12 +330,28 @@ struct OaiDeltaFn {
     arguments: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
+struct OaiPromptTokensDetails {
+    #[serde(default)]
+    cached_tokens: u64,
+}
+
+#[derive(Deserialize, Default)]
+struct OaiCompletionTokensDetails {
+    #[serde(default)]
+    reasoning_tokens: u64,
+}
+
+#[derive(Deserialize, Default)]
 struct OaiUsage {
     #[serde(default)]
     prompt_tokens: u64,
     #[serde(default)]
     completion_tokens: u64,
+    #[serde(default)]
+    prompt_tokens_details: Option<OaiPromptTokensDetails>,
+    #[serde(default)]
+    completion_tokens_details: Option<OaiCompletionTokensDetails>,
 }
 
 #[derive(Default)]
@@ -348,6 +370,8 @@ struct StreamAcc {
     calls: Vec<ToolCallAcc>,
     prompt_tokens: u64,
     completion_tokens: u64,
+    cache_hits: u64,
+    reasoning_tokens: u64,
     done_reason: Option<String>,
 }
 
@@ -391,6 +415,12 @@ fn apply_chunk(
         }
         if u.completion_tokens > 0 {
             acc.completion_tokens = u.completion_tokens;
+        }
+        if let Some(details) = u.prompt_tokens_details {
+            acc.cache_hits = details.cached_tokens;
+        }
+        if let Some(details) = u.completion_tokens_details {
+            acc.reasoning_tokens = details.reasoning_tokens;
         }
     }
     let Some(choice) = chunk.choices.into_iter().next() else {
@@ -544,6 +574,7 @@ impl Provider for OpenAiClient {
                 || (body.thinking.is_some() && text.contains("thinking"))
                 || (body.chat_template_kwargs.is_some() && text.contains("chat_template_kwargs"))
             {
+                eprintln!("warning: OpenAI-compatible server rejected a reasoning parameter; retrying without reasoning controls: {}", api_error_message(&text));
                 body.reasoning_effort = None;
                 body.thinking = None;
                 body.chat_template_kwargs = None;
@@ -657,6 +688,8 @@ impl Provider for OpenAiClient {
             eval_duration: first_chunk
                 .map(|t| t.elapsed().as_nanos() as u64)
                 .unwrap_or(0),
+            cache_hits: acc.cache_hits,
+            reasoning_tokens: acc.reasoning_tokens,
         };
         Ok(ChatOutcome {
             message,
@@ -683,6 +716,34 @@ mod tests {
             keep_alive: None,
             options: None,
         }
+    }
+
+    #[test]
+    fn qwen_none_effort_disables_thinking_on_the_wire() {
+        let mut req = request_with_messages(vec![Message::user("hello")]);
+        req.effort = Some("none".into());
+        req.think = Some(false);
+        let body = serde_json::to_value(build_request(&req)).unwrap();
+        assert_eq!(body["reasoning_effort"], "none");
+        assert_eq!(body["thinking"]["type"], "disabled");
+        assert_eq!(body["chat_template_kwargs"]["thinking"], false);
+        assert_eq!(body["chat_template_kwargs"]["reasoning_effort"], "none");
+    }
+
+    #[test]
+    fn parses_openai_cached_and_reasoning_usage_details() {
+        let usage: OaiUsage = serde_json::from_value(json!({
+            "prompt_tokens": 1200,
+            "completion_tokens": 300,
+            "prompt_tokens_details": {"cached_tokens": 900},
+            "completion_tokens_details": {"reasoning_tokens": 120}
+        }))
+        .unwrap();
+        assert_eq!(usage.prompt_tokens_details.unwrap().cached_tokens, 900);
+        assert_eq!(
+            usage.completion_tokens_details.unwrap().reasoning_tokens,
+            120
+        );
     }
 
     #[test]

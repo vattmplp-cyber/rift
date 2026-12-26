@@ -263,6 +263,7 @@ input:focus, textarea:focus, select:focus { outline: 1px solid var(--vscode-focu
 
 /* ── Panel internals (ported from chat.css; ids → classes) ───────────── */
 .panel-header {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -281,12 +282,14 @@ input:focus, textarea:focus, select:focus { outline: 1px solid var(--vscode-focu
 .header-buttons { flex: 0 0 auto; }
 .ctx {
   flex: 0 0 auto;
+  border: 0;
+  font: inherit;
   font-size: 0.75em;
   padding: 1px 7px;
   margin: 0 6px;
   border-radius: 8px;
   white-space: nowrap;
-  cursor: default;
+  cursor: pointer;
 }
 .ctx-low {
   color: var(--vscode-testing-iconPassed);
@@ -642,12 +645,42 @@ body.theme-light .hljs-deletion { color: #cd3131; }
   padding: 6px 8px;
 }
 .btn-stop { color: var(--vscode-errorForeground); }
+.btn-tools { font-size: 0.82em; white-space: nowrap; }
+.btn-tools[aria-pressed="false"] { opacity: 0.55; }
 .btn-persistent { font-size: 20px; line-height: 1; }
 .btn-persistent[aria-pressed="true"] {
   background: var(--vscode-button-background);
   color: var(--vscode-button-foreground);
 }
 
+.context-popover {
+  position: absolute;
+  top: calc(100% + 5px);
+  right: 8px;
+  z-index: 20;
+  width: min(340px, calc(100vw - 32px));
+  padding: 12px;
+  background: #17191d;
+  color: #e6e8eb;
+  border: 1px solid #343943;
+  border-radius: 7px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.4);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 0.86em;
+}
+.context-summary { display: flex; flex-direction: column; gap: 3px; }
+.context-summary strong { font-size: 1.25em; font-variant-numeric: tabular-nums; }
+.ctx-source { color: #9ca3af; text-transform: uppercase; letter-spacing: 0.06em; font-size: 0.78em; }
+.context-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; }
+.context-metrics > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.context-metrics span { color: #a5abb5; font-size: 0.82em; }
+.context-metrics strong { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.compact-setting { display: flex; flex-direction: column; gap: 4px; color: #a5abb5; }
+.compact-setting input { width: 100%; }
+.context-popover .btn-compact { width: 100%; background: #303640; color: #f3f4f6; }
+.context-popover .btn-compact:hover { background: #414956; }
 .panel-footer {
   display: flex;
   align-items: center;

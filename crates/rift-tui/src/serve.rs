@@ -76,6 +76,9 @@ const COMMANDS: &[&str] = &[
     "set_model",
     "set_approval",
     "steer",
+    "compact",
+    "set_tools_enabled",
+    "set_auto_compact_threshold",
 ];
 
 /// One event object per stdout line, flushed immediately — the consumer on
@@ -131,12 +134,21 @@ fn event_json(ev: &AgentEvent) -> Value {
                 "prompt_tokens": s.prompt_tokens,
                 "billed_prompt_tokens": s.billed_prompt_tokens,
                 "output_tokens": s.output_tokens,
+                "cache_hits": s.cache_hits,
+                "reasoning_tokens": s.reasoning_tokens,
                 "duration_ms": s.duration_ms as u64,
                 "tokens_per_sec": s.tokens_per_sec,
             },
         }),
-        AgentEvent::Context { used, limit } => {
-            json!({"event": "context", "used": used, "limit": limit})
+        AgentEvent::Context {
+            used,
+            limit,
+            source,
+        } => {
+            json!({"event": "context", "used": used, "limit": limit, "source": source})
+        }
+        AgentEvent::Usage { prompt_tokens, completion_tokens, cache_hits, reasoning_tokens, tokens_per_sec } => {
+            json!({"event":"usage","prompt_tokens":prompt_tokens,"completion_tokens":completion_tokens,"cache_hits":cache_hits,"reasoning_tokens":reasoning_tokens,"tokens_per_sec":tokens_per_sec})
         }
         // --serve rejects prompts mid-turn, so nothing queues today; render
         // as a plain info line should a consumer ever see one.
@@ -345,6 +357,9 @@ enum ServeCmd {
     /// Runs on the agent task because it mutates the agent's client/config;
     /// queueing keeps it serialized with turns.
     SetModel(String),
+    Compact,
+    SetToolsEnabled(bool),
+    SetAutoCompactThreshold(f64),
 }
 
 #[allow(clippy::too_many_arguments)] // one call site (main); a struct would just relocate the list
@@ -390,6 +405,8 @@ pub async fn run_serve(
     // Startup approval mode (config + --approve), so the consumer's toggle
     // opens in the right state instead of guessing.
     let initial_approve = agent.ctx().approval_enabled();
+    let initial_tools_enabled = agent.tools_enabled();
+    let initial_auto_compact_threshold = agent.auto_compact_threshold();
     let switch_host = host.clone();
     let switch_providers = providers.clone();
     let switch_addr = model_addr.clone();
@@ -409,7 +426,40 @@ pub async fn run_serve(
                     agent.idle_compact(&turn_ev).await;
                     // Post-compaction context gauge for the consumer's UI.
                     let (used, limit) = agent.context_usage();
-                    let _ = turn_ev.send(AgentEvent::Context { used, limit });
+                    let _ = turn_ev.send(AgentEvent::Context {
+                        used,
+                        limit,
+                        source: "calibrated".into(),
+                    });
+                }
+                ServeCmd::Compact => {
+                    if let Err(e) = agent.compact_now(&turn_ev).await {
+                        let _ = turn_ev.send(AgentEvent::Warning(format!(
+                            "manual compaction failed: {e:#}"
+                        )));
+                    } else if let Err(e) =
+                        store.save(&agent.cfg.model, &cwd_save, &agent.messages)
+                    {
+                        let _ = turn_ev.send(AgentEvent::Warning(format!(
+                            "session save after compact failed: {e:#}"
+                        )));
+                    }
+                }
+                ServeCmd::SetToolsEnabled(enabled) => {
+                    agent.set_tools_enabled(enabled);
+                    emit(json!({"event":"tools_changed","enabled":enabled}));
+                    let (used, limit) = agent.context_usage();
+                    let _ = turn_ev.send(AgentEvent::Context {
+                        used,
+                        limit,
+                        source: "calibrated".into(),
+                    });
+                }
+                ServeCmd::SetAutoCompactThreshold(threshold) => {
+                    agent.set_auto_compact_threshold(threshold);
+                    emit(
+                        json!({"event":"auto_compact_threshold_changed","value":agent.auto_compact_threshold()}),
+                    );
                 }
                 ServeCmd::TrustPlugin(p) => {
                     let key = rift_core::plugins::trust_key(&p);
@@ -463,7 +513,11 @@ pub async fn run_serve(
                             // The switch may have adopted/clamped the budget:
                             // refresh the consumer's context gauge.
                             let (used, limit) = agent.context_usage();
-                            let _ = turn_ev.send(AgentEvent::Context { used, limit });
+                            let _ = turn_ev.send(AgentEvent::Context {
+                                used,
+                                limit,
+                                source: "calibrated".into(),
+                            });
                         }
                         Err(e) => {
                             let _ = turn_ev
@@ -507,6 +561,8 @@ pub async fn run_serve(
         // Approval mode at startup (additive v1): true = write/edit/bash
         // pause for approval, false = they apply as the model calls them.
         "approve": initial_approve,
+        "tools_enabled": initial_tools_enabled,
+        "auto_compact_threshold": initial_auto_compact_threshold,
         // Skills + plugin commands invocable via a "/skill:<name> [task]"
         // prompt — listed so consumers can offer completion (additive v1).
         "skills": skills.iter().map(|s| json!({"name": s.name, "description": s.description})).collect::<Vec<_>>(),
@@ -515,7 +571,9 @@ pub async fn run_serve(
         // of probing (unknown commands warn into the user's chat).
         "commands": COMMANDS,
     }));
-    emit(json!({"event": "context", "used": initial_used, "limit": num_ctx}));
+    emit(
+        json!({"event": "context", "used": initial_used, "limit": num_ctx, "source":"calibrated"}),
+    );
     if !resumed.is_empty() {
         // Replay user/assistant exchanges so a resumed session renders its
         // prior conversation (tool/system traffic stays out — the consumer
@@ -781,6 +839,31 @@ pub async fn run_serve(
                             emit(event);
                         });
                     }
+                    Some("compact") => {
+                        if busy {
+                            emit(json!({"event":"warning","text":"cannot compact while a turn is running"}));
+                        } else {
+                            let _ = prompt_tx.send(ServeCmd::Compact);
+                        }
+                    }
+                    Some("set_tools_enabled") => {
+                        let Some(enabled) = v["enabled"].as_bool() else {
+                            emit(json!({"event":"warning","text":"set_tools_enabled needs a boolean 'enabled' field"}));
+                            continue;
+                        };
+                        if busy {
+                            emit(json!({"event":"warning","text":"cannot change tools while a turn is running"}));
+                        } else {
+                            let _ = prompt_tx.send(ServeCmd::SetToolsEnabled(enabled));
+                        }
+                    }
+                    Some("set_auto_compact_threshold") => {
+                        let Some(value) = v["value"].as_f64().filter(|v| (0.50..=0.95).contains(v)) else {
+                            emit(json!({"event":"warning","text":"auto_compact_threshold must be between 0.50 and 0.95"}));
+                            continue;
+                        };
+                        let _ = prompt_tx.send(ServeCmd::SetAutoCompactThreshold(value));
+                    }
                     Some("set_model") => {
                         let Some(name) = v["model"].as_str().filter(|s| !s.trim().is_empty()) else {
                             emit(json!({"event": "warning", "text": "set_model needs a 'model' field"}));
@@ -1014,14 +1097,15 @@ mod tests {
                 AgentEvent::Context {
                     used: 10,
                     limit: 100,
+                    source: "calibrated".into(),
                 },
-                json!({"event":"context","used":10,"limit":100}),
+                json!({"event":"context","used":10,"limit":100,"source":"calibrated"}),
             ),
             (
                 AgentEvent::Done(TurnStats::default()),
                 json!({"event":"done","stats":{
                     "iterations":0,"prompt_tokens":0,"billed_prompt_tokens":0,
-                    "output_tokens":0,"duration_ms":0,"tokens_per_sec":0.0,
+                    "output_tokens":0,"cache_hits":0,"reasoning_tokens":0,"duration_ms":0,"tokens_per_sec":0.0,
                 }}),
             ),
         ];
@@ -1067,6 +1151,9 @@ mod tests {
             "set_model",
             "set_approval",
             "steer",
+            "compact",
+            "set_tools_enabled",
+            "set_auto_compact_threshold",
         ] {
             assert!(
                 COMMANDS.contains(&cmd),

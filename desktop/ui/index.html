@@ -58,7 +58,22 @@
     <section class="panel">
       <div class="panel-header">
         <span class="status">starting…</span>
-        <span class="ctx hidden"></span>
+        <button class="ctx hidden" type="button" aria-expanded="false" data-tip="Context usage and compaction settings"></button>
+        <div class="context-popover hidden" role="dialog" aria-label="Context usage">
+          <div class="context-summary"><span class="ctx-source">Estimated</span><strong class="ctx-used">— / —</strong></div>
+          <div class="context-metrics">
+            <div><span>Prompt tokens</span><strong class="ctx-prompt">—</strong></div>
+            <div><span>Completion tokens</span><strong class="ctx-completion">—</strong></div>
+            <div><span>Cache hits</span><strong class="ctx-cache">—</strong></div>
+            <div><span>Reasoning tokens</span><strong class="ctx-reasoning">—</strong></div>
+            <div><span>Speed</span><strong class="ctx-speed">—</strong></div>
+          </div>
+          <label class="compact-setting">
+            <span>Auto-compact at <strong class="auto-compact-value">85%</strong></span>
+            <input class="auto-compact-threshold" type="range" min="50" max="95" step="1" value="85">
+          </label>
+          <button class="btn-compact" type="button">Compact</button>
+        </div>
         <span class="header-buttons">
           <button class="btn-undo" data-tip="Undo — revert the file edits from the last turn">↶</button>
           <button class="btn-new-session" data-tip="New session — clear this conversation and start fresh">✚</button>
@@ -70,6 +85,7 @@
         <div class="mention-popup hidden"></div>
         <textarea class="input" rows="1"
           placeholder="Ask rift… (@file attaches, Enter sends, Shift+Enter newline)"></textarea>
+        <button class="btn-tools" aria-label="Tools On/Off" aria-pressed="true" data-tip="Tools On: allow the model to call tools">Tools On</button>
         <button class="btn-persistent" aria-label="Persistent mode" aria-pressed="false" data-tip="Persistent mode · work and verify for up to 24h. Can use more tokens. Tab sends feedback.">∞</button>
         <button class="btn-send" data-tip="Send message (Enter)">➤</button>
         <button class="btn-stop hidden" data-tip="Stop — cancel the turn in progress">■</button>
@@ -92,13 +108,16 @@
         <span>rift binary</span><input id="set-bin" placeholder="rift">
       </label>
       <label data-tip="The model server rift talks to: an Ollama URL, or an OpenAI-style one ending in /v1 (vLLM). Empty = rift's own config">
-        <span>server URL</span><input id="set-host" placeholder="http://localhost:11434 or http://host:8000/v1">
+        <span>server URL</span><input id="set-host" placeholder="http://127.0.0.1:8089/v1">
       </label>
       <label data-tip="Default model (empty = rift's own config)">
-        <span>model</span><input id="set-model" placeholder="qwen3:32b or provider/model">
+        <span>model</span><input id="set-model" placeholder="Qwen4-35B-A3B">
       </label>
       <label data-tip="Tokens of context requested per call (--num-ctx)">
-        <span>context window</span><input id="set-numctx" type="number" min="1024" step="1024" placeholder="32768">
+        <span>context window</span><input id="set-numctx" type="number" min="1024" step="1024" placeholder="120000">
+      </label>
+      <label data-tip="Optional API key. Passed only to the Rift child process environment; not saved to settings.json.">
+        <span>API key</span><input id="set-api-key" type="password" autocomplete="off" placeholder="Optional">
       </label>
       <label data-tip="Sampling temperature (--temp). Low values keep tool calling reliable">
         <span>temperature</span><input id="set-temp" type="number" min="0" max="2" step="0.1" placeholder="0.2">
@@ -109,19 +128,16 @@
       <label data-tip="How much thinking models reason before answering (--effort)">
         <span>reasoning effort</span>
         <select id="set-effort">
-          <option value="">model default</option>
-          <option value="minimal">minimal</option>
+          <option value="none">none</option>
           <option value="low">low</option>
-          <option value="medium">medium</option>
           <option value="high">high</option>
           <option value="xhigh">xhigh</option>
-          <option value="max">max</option>
         </select>
       </label>
       <div class="row">
         <button id="set-save" class="primary" data-tip="Save — applies to new sessions; running tabs keep their settings until restarted">Save</button>
       </div>
-      <p class="settings-note">Empty fields fall back to rift's own config file (providers, permissions, hooks live there), then its built-in defaults.</p>
+      <p class="settings-note">The API key is kept in memory only and is not written to settings.json.</p>
     </div>
   </div>
 

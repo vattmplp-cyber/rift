@@ -159,18 +159,28 @@
     riftBin: '',
     host: '',
     model: '',
-    effort: '',
-    numCtx: '',
+    effort: 'high',
+    numCtx: '120000',
     temperature: '',
     maxIterations: '',
+    autoCompactThreshold: 0.85,
+    toolsEnabled: true,
     theme: 'dark',
     recentProjects: [],
   };
+
+  let apiKey = '';
 
   async function loadSettings() {
     try {
       const s = await inv('load_settings');
       if (s && typeof s === 'object') settings = Object.assign(settings, s);
+      if (!settings.host) settings.host = 'http://127.0.0.1:8089/v1';
+      if (!settings.model) settings.model = 'Qwen4-35B-A3B';
+      if (!settings.numCtx) settings.numCtx = '120000';
+      if (!['none', 'low', 'high', 'xhigh'].includes(settings.effort)) settings.effort = 'high';
+      settings.autoCompactThreshold = Math.min(0.95, Math.max(0.50, Number(settings.autoCompactThreshold) || 0.85));
+      settings.toolsEnabled = settings.toolsEnabled !== false;
     } catch (e) {
       console.error('load_settings', e);
     }
@@ -193,6 +203,7 @@
       args.push('--temp', String(settings.temperature));
     }
     if (settings.maxIterations) args.push('--max-iterations', String(settings.maxIterations));
+    if (settings.autoCompactThreshold) args.push('--auto-compact-threshold', String(settings.autoCompactThreshold));
     return args;
   }
 
@@ -233,8 +244,12 @@
       this.sleeping = false;
       this.skills = [];
       this.sessionPath = null;
-      this.ctxUsed = 0;
+      this.ctxUsed = null;
       this.ctxLimit = 0;
+      this.ctxSource = 'calibrated';
+      this.usage = {};
+      this.toolsEnabled = settings.toolsEnabled !== false;
+      this.autoCompactThreshold = Number(settings.autoCompactThreshold) || 0.85;
       /** Pending edit reviews by id: {ev, segments, accepted[], card, row}. */
       this.reviews = new Map();
 
@@ -293,11 +308,35 @@
       const $ = (sel) => this.panel.querySelector(sel);
       this.statusEl = $('.status');
       this.ctxEl = $('.ctx');
+      this.contextPopover = $('.context-popover');
       this.messages = $('.messages');
       this.input = $('.input');
       this.btnSend = $('.btn-send');
       this.btnStop = $('.btn-stop');
+      this.btnTools = $('.btn-tools');
       this.btnPersistent = $('.btn-persistent');
+      this.ctxEl.addEventListener('click', () => {
+        const open = this.contextPopover.classList.toggle('hidden') === false;
+        this.ctxEl.setAttribute('aria-expanded', String(open));
+      });
+      $('.btn-compact').addEventListener('click', () => {
+        if (this.running && !this.busy && this.commands.includes('compact')) {
+          this.send({ cmd: 'compact' });
+        }
+      });
+      $('.auto-compact-threshold').value = String(Math.round(this.autoCompactThreshold * 100));
+      $('.auto-compact-threshold').addEventListener('change', (e) => {
+        this.autoCompactThreshold = Math.min(0.95, Math.max(0.50, Number(e.target.value) / 100));
+        settings.autoCompactThreshold = this.autoCompactThreshold;
+        saveSettings();
+        this.send({ cmd: 'set_auto_compact_threshold', value: this.autoCompactThreshold });
+        this.renderContextDetails();
+      });
+      this.btnTools.addEventListener('click', () => {
+        if (this.running && !this.busy && this.commands.includes('set_tools_enabled')) {
+          this.send({ cmd: 'set_tools_enabled', enabled: !this.toolsEnabled });
+        }
+      });
       this.btnPersistent.addEventListener('click', () => {
         this.persistent = !this.persistent;
         this.renderStatus();
@@ -388,6 +427,7 @@
           dir: this.dir,
           bin: settings.riftBin || '',
           args: [...riftArgs(), ...extraArgs],
+          apiKey: apiKey || null,
         });
         this.send({ cmd: 'hello', edit_review: true });
       } catch (e) {
@@ -770,6 +810,9 @@
         : 'not running — send a message to start';
       this.statusEl.textContent = base + (active ? ` · ⧉ ${active} running` : '');
       this.btnStop.classList.toggle('hidden', !this.busy);
+      this.btnTools.disabled = this.busy || !this.commands.includes('set_tools_enabled');
+      this.btnTools.textContent = this.toolsEnabled ? 'Tools On' : 'Tools Off';
+      this.btnTools.setAttribute('aria-pressed', String(this.toolsEnabled));
       this.btnPersistent.disabled = this.busy || (this.commands.length > 0 && !this.commands.includes('steer'));
       this.btnPersistent.setAttribute('aria-pressed', String(this.persistent));
       this.btnSend.classList.toggle('hidden', this.busy);
@@ -778,20 +821,34 @@
     }
     renderCtx() {
       const { ctxUsed: used, ctxLimit: limit } = this;
-      if (!limit || !this.running) {
+      if (!Number.isFinite(used) || !limit || !this.running) {
         this.ctxEl.className = 'ctx hidden';
+        this.contextPopover.classList.add('hidden');
         return;
       }
-      const fmt = (n) =>
-        n >= 10000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
-      const pct = Math.min(999, Math.round((used * 100) / limit));
-      this.ctxEl.textContent = `ctx ${pct}%`;
+      const fmt = (n) => n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
+      const pct = Math.round((used * 100) / limit);
+      const estimate = this.ctxSource !== 'exact';
+      this.ctxEl.textContent = `${estimate ? '~' : ''}${fmt(used)} / ${fmt(limit)} (${pct}%)`;
       this.ctxEl.className = 'ctx ' + (pct >= 85 ? 'ctx-high' : pct >= 60 ? 'ctx-mid' : 'ctx-low');
-      this.ctxEl.setAttribute(
-        'data-tip',
-        `Context window: ~${fmt(used)} of ${fmt(limit)} tokens in use` +
-          (pct >= 85 ? ' — rift will compact older history soon' : '')
-      );
+      this.ctxEl.setAttribute('data-tip', `Context window: ${estimate ? 'estimated' : 'server reported'}`);
+      this.renderContextDetails();
+    }
+    renderContextDetails() {
+      const $ = (sel) => this.contextPopover.querySelector(sel);
+      const fmt = (n) => Number(n).toLocaleString();
+      const exact = this.ctxSource === 'exact';
+      $('.ctx-source').textContent = exact ? 'Exact · provider usage' : 'Estimated · calibrated';
+      $('.ctx-used').textContent = `${exact ? '' : '~'}${Number(this.ctxUsed).toLocaleString()} / ${Number(this.ctxLimit).toLocaleString()}`;
+      const value = (n) => Number.isFinite(Number(n)) && Number(n) > 0 ? fmt(n) : '—';
+      $('.ctx-prompt').textContent = value(this.usage.prompt_tokens);
+      $('.ctx-completion').textContent = value(this.usage.completion_tokens);
+      $('.ctx-cache').textContent = value(this.usage.cache_hits);
+      $('.ctx-reasoning').textContent = value(this.usage.reasoning_tokens);
+      $('.ctx-speed').textContent = Number(this.usage.tokens_per_sec) > 0 ? `${Number(this.usage.tokens_per_sec).toFixed(1)} tok/s` : '—';
+      $('.auto-compact-value').textContent = `${Math.round(this.autoCompactThreshold * 100)}%`;
+      $('.auto-compact-threshold').value = String(Math.round(this.autoCompactThreshold * 100));
+      $('.btn-compact').disabled = this.busy || !this.commands.includes('compact');
     }
     renderModels(models, current) {
       this.modelSelect.innerHTML = '';
@@ -815,7 +872,12 @@
           if (ev.session) this.sessionPath = ev.session;
           this.skills = ev.skills || [];
           this.commands = ev.commands || [];
+          // Desktop settings are the source of truth for this UI preference.
+          this.toolsEnabled = settings.toolsEnabled !== false;
+          this.autoCompactThreshold = Number(ev.auto_compact_threshold) || this.autoCompactThreshold;
           if (!this.commands.includes('steer')) this.persistent = false;
+          if (this.commands.includes('set_tools_enabled')) this.send({ cmd: 'set_tools_enabled', enabled: this.toolsEnabled });
+          if (this.commands.includes('set_auto_compact_threshold')) this.send({ cmd: 'set_auto_compact_threshold', value: this.autoCompactThreshold });
           if (this.commands.includes('list_models')) this.send({ cmd: 'list_models' });
           this.send({ cmd: 'list_sessions' });
           this.line('line-info', `session ready · ${ev.model}`);
@@ -901,9 +963,35 @@
           this.renderPlan(ev.items);
           break;
         case 'context':
-          this.ctxUsed = ev.used;
-          this.ctxLimit = ev.limit;
+          if (Number.isFinite(ev.used) && Number.isFinite(ev.limit) && ev.limit > 0) {
+            this.ctxUsed = ev.used;
+            this.ctxLimit = ev.limit;
+            this.ctxSource = ev.source || 'calibrated';
+          }
           this.renderCtx();
+          break;
+        case 'usage':
+          this.usage = {
+            prompt_tokens: ev.prompt_tokens,
+            completion_tokens: ev.completion_tokens,
+            cache_hits: ev.cache_hits,
+            reasoning_tokens: ev.reasoning_tokens,
+            tokens_per_sec: ev.tokens_per_sec,
+          };
+          this.renderContextDetails();
+          break;
+        case 'tools_changed':
+          this.toolsEnabled = !!ev.enabled;
+          settings.toolsEnabled = this.toolsEnabled;
+          saveSettings();
+          break;
+        case 'auto_compact_threshold_changed':
+          if (Number.isFinite(ev.value)) {
+            this.autoCompactThreshold = ev.value;
+            settings.autoCompactThreshold = ev.value;
+            saveSettings();
+            this.renderContextDetails();
+          }
           break;
         case 'sessions':
           this.lastSessions = ev.items || [];
@@ -959,10 +1047,18 @@
             if (!lane.done && !lane.tag.startsWith('task #')) this.finishLane(lane, '◼', false);
           }
           const s = ev.stats || {};
+          this.usage = {
+            ...this.usage,
+            prompt_tokens: s.prompt_tokens,
+            completion_tokens: s.output_tokens,
+            cache_hits: s.cache_hits,
+            reasoning_tokens: s.reasoning_tokens,
+            tokens_per_sec: s.tokens_per_sec,
+          };
           if (s.output_tokens) {
             this.line(
               'stats',
-              `${s.output_tokens} tok · ${(s.tokens_per_sec || 0).toFixed(1)} tok/s · ${((s.duration_ms || 0) / 1000).toFixed(1)}s`
+              `${s.output_tokens} output tokens · ${(s.tokens_per_sec || 0).toFixed(1)} tok/s · ${((s.duration_ms || 0) / 1000).toFixed(1)}s`
             );
           }
           break;
@@ -1316,8 +1412,10 @@
     maxIterations: document.getElementById('set-iters'),
     effort: document.getElementById('set-effort'),
   };
+  const apiKeyInput = document.getElementById('set-api-key');
   document.getElementById('btn-settings').addEventListener('click', () => {
     for (const [k, el] of Object.entries(fields)) el.value = settings[k] ?? '';
+    apiKeyInput.value = apiKey;
     settingsModal.classList.remove('hidden');
   });
   document.getElementById('set-close').addEventListener('click', () =>
@@ -1325,6 +1423,7 @@
   );
   document.getElementById('set-save').addEventListener('click', () => {
     for (const [k, el] of Object.entries(fields)) settings[k] = el.value.trim();
+    apiKey = apiKeyInput.value.trim();
     saveSettings();
     settingsModal.classList.add('hidden');
   });

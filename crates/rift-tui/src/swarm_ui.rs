@@ -127,7 +127,9 @@ impl SwarmApp {
             }
             // Candidates run one turn from empty history; a fill gauge says
             // nothing useful in the race view, and nobody queues input.
-            AgentEvent::Context { .. } | AgentEvent::QueuedDelivered { .. } => {}
+            AgentEvent::Context { .. }
+            | AgentEvent::Usage { .. }
+            | AgentEvent::QueuedDelivered { .. } => {}
         }
     }
 

@@ -52,10 +52,26 @@ fn start_rift(
     dir: String,
     bin: String,
     args: Vec<String>,
+    api_key: Option<String>,
 ) -> Result<(), String> {
     stop_rift(procs.clone(), tab.clone());
 
-    let mut cmd = Command::new(if bin.is_empty() { "rift".into() } else { bin });
+    let binary = if !bin.is_empty() {
+        bin
+    } else {
+        app.path()
+            .resource_dir()
+            .ok()
+            .map(|dir| dir.join("rift.exe"))
+            .filter(|path| path.is_file())
+            .map(|path| path.to_string_lossy().to_string())
+            .unwrap_or_else(|| "rift".into())
+    };
+    let mut cmd = Command::new(binary);
+    if let Some(key) = api_key.filter(|key| !key.trim().is_empty()) {
+        // Pass the secret only through the child environment; never store or log it.
+        cmd.env("RIFT_OPENAI_API_KEY", key);
+    }
     cmd.arg("--serve")
         .args(&args)
         .current_dir(&dir)
@@ -181,8 +197,9 @@ const SKIP_DIRS: &[&str] = &[
     "__pycache__", ".venv", "venv", "vendor",
 ];
 
-fn walk(root: &Path, dir: &Path, out: &mut Vec<String>, cap: usize) {
-    if out.len() >= cap {
+fn walk(root: &Path, dir: &Path, out: &mut Vec<String>, cap: usize, depth: usize) {
+    const MAX_DEPTH: usize = 64;
+    if out.len() >= cap || depth > MAX_DEPTH {
         return;
     }
     let Ok(entries) = std::fs::read_dir(dir) else { return };
@@ -190,16 +207,24 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>, cap: usize) {
         if out.len() >= cap {
             return;
         }
+        // Never follow symlinks: a workspace may contain cycles or point
+        // outside the selected project tree.
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_symlink() {
+            continue;
+        }
         let path = entry.path();
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if path.is_dir() {
-            if SKIP_DIRS.contains(&name.as_ref()) || name.starts_with('.') {
+        if kind.is_dir() {
+            if depth >= MAX_DEPTH || SKIP_DIRS.contains(&name.as_ref()) || name.starts_with('.') {
                 continue;
             }
-            walk(root, &path, out, cap);
-        } else if let Ok(rel) = path.strip_prefix(root) {
-            out.push(rel.to_string_lossy().replace('\\', "/"));
+            walk(root, &path, out, cap, depth + 1);
+        } else if kind.is_file() {
+            if let Ok(rel) = path.strip_prefix(root) {
+                out.push(rel.to_string_lossy().replace('\\', "/"));
+            }
         }
     }
 }
@@ -211,7 +236,7 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>, cap: usize) {
 fn query_files(dir: String, query: String) -> Vec<FileEntry> {
     let root = PathBuf::from(&dir);
     let mut files = Vec::new();
-    walk(&root, &root, &mut files, 5000);
+    walk(&root, &root, &mut files, 5000, 0);
 
     let mut dirs = std::collections::BTreeSet::new();
     for f in &files {

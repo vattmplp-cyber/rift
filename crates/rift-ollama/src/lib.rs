@@ -212,6 +212,8 @@ impl Provider for OllamaClient {
                     eval_count: chunk.eval_count.unwrap_or(0),
                     total_duration: chunk.total_duration.unwrap_or(0),
                     eval_duration: chunk.eval_duration.unwrap_or(0),
+                    cache_hits: 0,
+                    reasoning_tokens: 0,
                 };
             }
             Ok(LineFlow::Continue)

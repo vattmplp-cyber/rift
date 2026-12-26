@@ -737,9 +737,10 @@ impl App {
                     .push_block(Kind::Info, format!("· {what} delivered mid-turn"));
             }
             AgentEvent::Plan(items) => self.plan = items,
-            AgentEvent::Context { used, limit } => {
+            AgentEvent::Context { used, limit, .. } => {
                 self.ctx_gauge = (limit > 0).then_some((used, limit));
             }
+            AgentEvent::Usage { .. } => {}
             AgentEvent::TaskStarted { id, label } => {
                 self.bg_running.push((id, label.clone()));
                 self.transcript.push_block(

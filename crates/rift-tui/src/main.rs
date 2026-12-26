@@ -280,6 +280,9 @@ struct Cli {
     /// Context window to request per call [default: 32768, or `num_ctx` in config]
     #[arg(long)]
     num_ctx: Option<u64>,
+    /// Auto-compaction trigger as a context fraction (0.50–0.95; default 0.85).
+    #[arg(long)]
+    auto_compact_threshold: Option<f64>,
     /// Run a single prompt headless (no TUI) and print the transcript
     #[arg(long, short)]
     prompt: Option<String>,
@@ -313,7 +316,7 @@ struct Cli {
     /// Sampling temperature, low = reliable tool calling [default: 0.2, or `temperature` in config]
     #[arg(long)]
     temp: Option<f64>,
-    /// Reasoning effort for thinking models: minimal|low|medium|high|xhigh|max
+    /// Reasoning effort for thinking models: none|minimal|low|medium|high|xhigh|max
     /// [default: the model's own, or `effort` in config]
     #[arg(long)]
     effort: Option<String>,
@@ -478,6 +481,13 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|| "gemma4:26b".to_string());
     let explicit_ctx = cli.num_ctx.or(config.num_ctx);
     let num_ctx = explicit_ctx.unwrap_or(32_768);
+    let auto_compact_threshold = cli
+        .auto_compact_threshold
+        .or(config.auto_compact_threshold)
+        .unwrap_or(0.85);
+    if !(0.50..=0.95).contains(&auto_compact_threshold) {
+        bail!("auto_compact_threshold must be between 0.50 and 0.95");
+    }
     let temp = cli.temp.or(config.temperature).unwrap_or(0.2);
     let effort = cli.effort.clone().or_else(|| config.effort.clone());
     if let Some(e) = &effort {
@@ -872,6 +882,7 @@ async fn main() -> Result<()> {
     }
 
     let mut agent = Agent::new(client, cfg, registry, ctx, prompt_text);
+    agent.set_auto_compact_threshold(auto_compact_threshold);
 
     // Opt-in turn traces (--trace / RIFT_TRACE). A bad path is a warning,
     // not a startup failure — tracing must never block actual work.
@@ -1435,7 +1446,9 @@ async fn run_headless(
                 }
                 // Headless runs one turn and exits — no gauge to keep fresh,
                 // and no input arrives mid-turn to queue.
-                AgentEvent::Context { .. } | AgentEvent::QueuedDelivered { .. } => {}
+                AgentEvent::Context { .. }
+                | AgentEvent::Usage { .. }
+                | AgentEvent::QueuedDelivered { .. } => {}
                 AgentEvent::Done(stats) => {
                     if in_thinking {
                         eprintln!("\x1b[0m");

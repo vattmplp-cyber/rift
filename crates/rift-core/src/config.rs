@@ -36,10 +36,13 @@ pub struct Config {
     /// Default context window to request (options.num_ctx). Overridden by `--num-ctx`.
     #[serde(default)]
     pub num_ctx: Option<u64>,
+    /// Auto-compaction trigger as a fraction of the context window (0.50–0.95).
+    #[serde(default)]
+    pub auto_compact_threshold: Option<f64>,
     /// Default sampling temperature. Overridden by `--temp`.
     #[serde(default)]
     pub temperature: Option<f64>,
-    /// Default reasoning effort (minimal|low|medium|high|xhigh|max) for
+    /// Default reasoning effort (none|minimal|low|medium|high|xhigh|max) for
     /// thinking models. Overridden by `--effort` / `/think <level>`.
     #[serde(default)]
     pub effort: Option<String>,
@@ -370,6 +373,9 @@ impl Config {
         }
         if p.num_ctx.is_some() {
             self.num_ctx = p.num_ctx;
+        }
+        if p.auto_compact_threshold.is_some() {
+            self.auto_compact_threshold = p.auto_compact_threshold;
         }
         if p.effort.is_some() {
             self.effort = p.effort;
