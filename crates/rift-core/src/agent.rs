@@ -621,7 +621,7 @@ impl Agent {
 
         let mut tools = if self.tools_enabled { self.registry.tool_defs() } else { vec![] };
         let mut known = if self.tools_enabled { self.registry.names() } else { vec![] };
-        let limit = mode
+        let limit: usize = mode
             .as_ref()
             .map_or(self.cfg.max_iterations, |turn| turn.limit);
         if mode.is_some() && self.tools_enabled {
@@ -1190,7 +1190,11 @@ impl Agent {
             // Hand over what the user typed meanwhile — unless no round with
             // tools is left to act on it (the budget-wrap final round has
             // none); it then goes out as the next turn instead.
-            let last_tool_round = if budget_wrap { limit - 1 } else { limit };
+            let last_tool_round: usize = if budget_wrap {
+                limit.saturating_sub(1)
+            } else {
+                limit
+            };
             if iteration < last_tool_round {
                 let queued = self.queue.take_all();
                 if !queued.is_empty() {
