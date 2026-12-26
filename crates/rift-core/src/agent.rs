@@ -31,7 +31,7 @@ use crate::trace::{FailureCounters, ToolTraceRecord, TraceWriter, TurnTrace};
 /// Recognized reasoning-effort levels, weakest to strongest. Providers pass
 /// them through verbatim; servers with fewer grades map internally (DeepSeek:
 /// low/medium→high, xhigh→max) or reject with a clear error.
-pub const EFFORT_LEVELS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max"];
+pub const EFFORT_LEVELS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 #[derive(Debug, Clone)]
 pub struct AgentConfig {
@@ -81,6 +81,8 @@ pub struct TurnStats {
     /// provider actually bills for input (each iteration re-sends history).
     pub billed_prompt_tokens: u64,
     pub output_tokens: u64,
+    pub cache_hits: u64,
+    pub reasoning_tokens: u64,
     pub duration_ms: u128,
     pub tokens_per_sec: f64,
     /// How often the hardening layer had to intervene this turn — the
@@ -166,6 +168,14 @@ pub enum AgentEvent {
     Context {
         used: u64,
         limit: u64,
+        source: String,
+    },
+    Usage {
+        prompt_tokens: u64,
+        completion_tokens: u64,
+        cache_hits: u64,
+        reasoning_tokens: u64,
+        tokens_per_sec: f64,
     },
 }
 
@@ -254,6 +264,8 @@ pub struct Agent {
     /// Running ratio of actual/estimated prompt tokens, fed back from
     /// `prompt_eval_count` so the chars/4 heuristic self-corrects per model.
     calibration: f64,
+    auto_compact_threshold: f64,
+    tools_enabled: bool,
     /// Opt-in JSONL turn traces (`--trace`); None = no tracing.
     trace: Option<TraceWriter>,
     /// The previous turn was cancelled (Esc) mid-flight. The next turn's
@@ -287,6 +299,8 @@ impl Agent {
             ctx,
             messages: vec![Message::system(system_prompt)],
             calibration: 1.0,
+            auto_compact_threshold: 0.85,
+            tools_enabled: true,
             trace: None,
             interrupted: false,
             pending_images: vec![],
@@ -299,6 +313,22 @@ impl Agent {
     /// it before the agent moves onto its task).
     pub fn input_queue(&self) -> InputQueue {
         self.queue.clone()
+    }
+
+    pub fn set_auto_compact_threshold(&mut self, threshold: f64) {
+        self.auto_compact_threshold = threshold.clamp(0.50, 0.95);
+    }
+
+    pub fn auto_compact_threshold(&self) -> f64 {
+        self.auto_compact_threshold
+    }
+
+    pub fn set_tools_enabled(&mut self, enabled: bool) {
+        self.tools_enabled = enabled;
+    }
+
+    pub fn tools_enabled(&self) -> bool {
+        self.tools_enabled
     }
 
     /// How many turns /rewind can currently reach back.
@@ -373,8 +403,9 @@ impl Agent {
     /// estimator budget enforcement uses (system prompt + history + tool
     /// schemas), so the number tracks what the next request will send.
     pub fn context_usage(&self) -> (u64, u64) {
+        let tools = if self.tools_enabled { self.registry.tool_defs() } else { vec![] };
         let overhead = compact::estimate_tokens(
-            &serde_json::to_string(&self.registry.tool_defs()).unwrap_or_default(),
+            &serde_json::to_string(&tools).unwrap_or_default(),
         );
         let used = compact::estimate_prompt_tokens(&self.messages, overhead, self.calibration);
         (used, self.cfg.num_ctx)
@@ -388,7 +419,8 @@ impl Agent {
         tx: &UnboundedSender<AgentEvent>,
         counters: &mut FailureCounters,
     ) {
-        let budget = compact::usable_budget(self.cfg.num_ctx);
+        let budget = compact::usable_budget(self.cfg.num_ctx)
+            .min((self.cfg.num_ctx as f64 * self.auto_compact_threshold).floor() as u64);
         let est = compact::estimate_prompt_tokens(&self.messages, tools_overhead, self.calibration);
         if est <= budget {
             return;
@@ -445,12 +477,33 @@ impl Agent {
     /// The trigger is identical, so firing here means the mid-turn check
     /// finds the history already inside budget.
     pub async fn idle_compact(&mut self, tx: &UnboundedSender<AgentEvent>) {
-        let tools = self.registry.tool_defs();
+        let tools = if self.tools_enabled { self.registry.tool_defs() } else { vec![] };
         let overhead = compact::estimate_tokens(&serde_json::to_string(&tools).unwrap_or_default());
-        // Idle compaction is bookkeeping between turns; its compaction
-        // counters aren't attributed to any turn's trace.
         let mut counters = FailureCounters::default();
         self.enforce_budget(overhead, tx, &mut counters).await;
+    }
+
+    /// User-requested compaction: prune old tool output, then summarize prior
+    /// turns while preserving the active turn verbatim.
+    pub async fn compact_now(&mut self, tx: &UnboundedSender<AgentEvent>) -> Result<()> {
+        let user_turns = self.messages.iter().filter(|m| m.role == Role::User).count();
+        if user_turns < 2 {
+            let _ = tx.send(AgentEvent::Info("not enough prior history to compact".into()));
+            return Ok(());
+        }
+        let pruned = compact::prune_old_turns(&mut self.messages);
+        let rebuilt = compact::summarize_history(
+            &*self.client,
+            &self.cfg.model,
+            self.cfg.num_ctx,
+            &self.messages,
+        ).await?;
+        self.messages = rebuilt;
+        self.turn_marks.clear();
+        let (used, limit) = self.context_usage();
+        let _ = tx.send(AgentEvent::Info(format!("manual compaction complete; pruned {pruned} old output(s)")));
+        let _ = tx.send(AgentEvent::Context { used, limit, source: "calibrated".into() });
+        Ok(())
     }
 
     /// Append this turn to the JSONL trace, if tracing is enabled. Trace
@@ -566,12 +619,12 @@ impl Agent {
         self.ctx
             .refresh_subagent(self.client.clone(), self.cfg.clone());
 
-        let mut tools = self.registry.tool_defs();
-        let mut known = self.registry.names();
+        let mut tools = if self.tools_enabled { self.registry.tool_defs() } else { vec![] };
+        let mut known = if self.tools_enabled { self.registry.names() } else { vec![] };
         let limit = mode
             .as_ref()
             .map_or(self.cfg.max_iterations, |turn| turn.limit);
-        if mode.is_some() {
+        if mode.is_some() && self.tools_enabled {
             tools.push(PersistentTurn::tool());
             known.push(SLEEP.into());
             let _ = tx.send(AgentEvent::Info(format!(
@@ -727,13 +780,17 @@ impl Agent {
                 messages: request_messages,
                 // Final round: no tools, so the model can only answer in
                 // text (providers omit an empty list from the request).
-                tools: if final_iteration {
+                tools: if final_iteration || !self.tools_enabled {
                     vec![]
                 } else {
                     tools.clone()
                 },
                 stream: true,
-                think: self.cfg.think,
+                think: if self.cfg.effort.as_deref() == Some("none") {
+                    Some(false)
+                } else {
+                    self.cfg.think
+                },
                 effort: if mode.is_some() {
                     None
                 } else {
@@ -788,7 +845,23 @@ impl Agent {
             stats.prompt_tokens = outcome.stats.prompt_eval_count;
             stats.billed_prompt_tokens += outcome.stats.prompt_eval_count;
             stats.output_tokens += outcome.stats.eval_count;
+            stats.cache_hits += outcome.stats.cache_hits;
+            stats.reasoning_tokens += outcome.stats.reasoning_tokens;
             stats.tokens_per_sec = outcome.stats.tokens_per_sec();
+            let _ = tx.send(AgentEvent::Usage {
+                prompt_tokens: outcome.stats.prompt_eval_count,
+                completion_tokens: outcome.stats.eval_count,
+                cache_hits: outcome.stats.cache_hits,
+                reasoning_tokens: outcome.stats.reasoning_tokens,
+                tokens_per_sec: outcome.stats.tokens_per_sec(),
+            });
+            let (estimated_used, limit) = self.context_usage();
+            let (used, source) = if outcome.stats.prompt_eval_count > 0 {
+                (outcome.stats.prompt_eval_count, "exact")
+            } else {
+                (estimated_used, "calibrated")
+            };
+            let _ = tx.send(AgentEvent::Context { used, limit, source: source.into() });
 
             // Feed the server's real count back into the estimator (EMA,
             // clamped so one weird call can't poison it).
@@ -1071,6 +1144,8 @@ impl Agent {
                 let mut result_msg = Message::tool_result(requested_name, result);
                 result_msg.tool_call_id = call.id.clone();
                 self.messages.push(result_msg);
+                let (used, limit) = self.context_usage();
+                let _ = tx.send(AgentEvent::Context { used, limit, source: "calibrated".into() });
             }
 
             // Stuck-turn guard, evaluated once per iteration after its tool
@@ -1282,6 +1357,36 @@ mod tests {
         ) -> Result<rift_provider::ChatOutcome> {
             anyhow::bail!("stub")
         }
+    }
+
+    #[test]
+    fn auto_compact_threshold_is_bounded() {
+        let mut agent = Agent::new(
+            Arc::new(StubProvider),
+            AgentConfig::default(),
+            ToolRegistry::standard(),
+            ToolCtx::new(std::env::temp_dir()),
+            "system".into(),
+        );
+        assert_eq!(agent.auto_compact_threshold(), 0.85);
+        agent.set_auto_compact_threshold(0.1);
+        assert_eq!(agent.auto_compact_threshold(), 0.50);
+        agent.set_auto_compact_threshold(1.0);
+        assert_eq!(agent.auto_compact_threshold(), 0.95);
+    }
+
+    #[tokio::test]
+    async fn manual_compact_is_safe_without_prior_history() {
+        let mut agent = Agent::new(
+            Arc::new(StubProvider),
+            AgentConfig::default(),
+            ToolRegistry::standard(),
+            ToolCtx::new(std::env::temp_dir()),
+            "system".into(),
+        );
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        agent.compact_now(&tx).await.unwrap();
+        assert!(matches!(rx.try_recv(), Ok(AgentEvent::Info(_))));
     }
 
     #[test]
