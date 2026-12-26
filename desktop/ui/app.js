@@ -872,7 +872,8 @@
           if (ev.session) this.sessionPath = ev.session;
           this.skills = ev.skills || [];
           this.commands = ev.commands || [];
-          this.toolsEnabled = ev.tools_enabled ?? this.toolsEnabled;
+          // Desktop settings are the source of truth for this UI preference.
+          this.toolsEnabled = settings.toolsEnabled !== false;
           this.autoCompactThreshold = Number(ev.auto_compact_threshold) || this.autoCompactThreshold;
           if (!this.commands.includes('steer')) this.persistent = false;
           if (this.commands.includes('set_tools_enabled')) this.send({ cmd: 'set_tools_enabled', enabled: this.toolsEnabled });
