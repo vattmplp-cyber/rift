@@ -42,7 +42,7 @@ pub struct Config {
     /// Default sampling temperature. Overridden by `--temp`.
     #[serde(default)]
     pub temperature: Option<f64>,
-    /// Default reasoning effort (minimal|low|medium|high|xhigh|max) for
+    /// Default reasoning effort (none|minimal|low|medium|high|xhigh|max) for
     /// thinking models. Overridden by `--effort` / `/think <level>`.
     #[serde(default)]
     pub effort: Option<String>,
