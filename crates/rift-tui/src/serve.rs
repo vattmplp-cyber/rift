@@ -491,7 +491,7 @@ pub async fn run_serve(
                             // The switch may have adopted/clamped the budget:
                             // refresh the consumer's context gauge.
                             let (used, limit) = agent.context_usage();
-                            let _ = turn_ev.send(AgentEvent::Context { used, limit });
+                            let _ = turn_ev.send(AgentEvent::Context { used, limit, source: "calibrated".into() });
                         }
                         Err(e) => {
                             let _ = turn_ev
