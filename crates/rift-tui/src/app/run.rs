@@ -82,7 +82,7 @@ pub async fn run_tui(agent: Agent, opts: TuiOptions) -> Result<Option<RestartSpe
         // Seed the context gauge so a resumed session shows its fill level
         // before the first turn.
         let (used, limit) = agent.context_usage();
-        let _ = ev_tx.send(AgentEvent::Context { used, limit });
+        let _ = ev_tx.send(AgentEvent::Context { used, limit, source: "calibrated".into() });
         while let Some(msg) = prompt_rx.recv().await {
             match msg {
                 UiMsg::Prompt(prompt, images, cancel, mode) => {
@@ -113,7 +113,7 @@ pub async fn run_tui(agent: Agent, opts: TuiOptions) -> Result<Option<RestartSpe
             // Refresh the context gauge after every turn AND every command —
             // /clear, /compact, /rewind, /sessions and /model all move it.
             let (used, limit) = agent.context_usage();
-            let _ = ev_tx.send(AgentEvent::Context { used, limit });
+            let _ = ev_tx.send(AgentEvent::Context { used, limit, source: "calibrated".into() });
         }
     });
 
