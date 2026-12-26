@@ -7,7 +7,7 @@
 # install directory with $env:RIFT_INSTALL.
 
 $ErrorActionPreference = 'Stop'
-$repo = 'exYze/rift'
+$repo = 'vattmplp-cyber/rift'
 
 if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -and $env:PROCESSOR_ARCHITEW6432 -ne 'AMD64') {
     throw "rift ships an x64 Windows binary only (yours: $env:PROCESSOR_ARCHITECTURE). Build from source: cargo install --git https://github.com/$repo rift-tui"
