@@ -1,6 +1,7 @@
 name: desktop-build
 
 # Phase 1 builds the Windows all-in-one NSIS installer with the Rift CLI bundled.
+# Artifact upload is required: a green job without an NSIS installer is a failure.
 # It runs on push to this feature branch and can also be started manually.
 on:
   workflow_dispatch:
