@@ -855,13 +855,13 @@ impl Agent {
                 reasoning_tokens: outcome.stats.reasoning_tokens,
                 tokens_per_sec: outcome.stats.tokens_per_sec(),
             });
-            let (estimated_used, limit) = self.context_usage();
+            let (estimated_used, ctx_limit) = self.context_usage();
             let (used, source) = if outcome.stats.prompt_eval_count > 0 {
                 (outcome.stats.prompt_eval_count, "exact")
             } else {
                 (estimated_used, "calibrated")
             };
-            let _ = tx.send(AgentEvent::Context { used, limit, source: source.into() });
+            let _ = tx.send(AgentEvent::Context { used, limit: ctx_limit, source: source.into() });
 
             // Feed the server's real count back into the estimator (EMA,
             // clamped so one weird call can't poison it).
