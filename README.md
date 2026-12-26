@@ -49,7 +49,7 @@ curl -fsSL https://raw.githubusercontent.com/exYze/rift/master/install.sh | sh
 **Windows** (PowerShell — downloads, verifies the checksum, and adds to PATH):
 
 ```powershell
-irm https://raw.githubusercontent.com/exYze/rift/master/install.ps1 | iex
+irm https://raw.githubusercontent.com/vattmplp-cyber/rift/master/install.ps1 | iex
 ```
 
 **Windows via scoop** (installs straight from the manifest, auto-updates):
@@ -72,7 +72,7 @@ Pre-built binaries: macOS (Apple Silicon + Intel), Linux (x64 + arm64, fully sta
 rift update        # or /update inside the TUI
 ```
 
-rift checks for new releases on startup (at most once per 24h, cached, silent when offline) and shows a one-line notice when one exists. Set `RIFT_NO_UPDATE_CHECK=1` to disable the check entirely — no other network calls are ever made except to your own Ollama server.
+Release checks are disabled by default. Set `RIFT_UPDATE_CHECK=1` to opt in to a GitHub Releases check (cached for up to 24 hours). No update-check request is made otherwise.
 
 ## VS Code extension
 
@@ -192,7 +192,7 @@ rift swarm "Fix the failing test" --models gemma4:26b,qwen3.6:35b --judge jev
 rift merge 0-gemma4-26b --cleanup
 ```
 
-Env vars: `RIFT_HOST`, `RIFT_MODEL`. Flags: `--num-ctx` (default 32768), `--max-iterations`, `-c/--continue` (resume last session), `--trace <file>` (append one JSON line per turn — tokens, tool calls, failure counters — for offline analysis; also `RIFT_TRACE`).
+Env vars: `RIFT_HOST`, `RIFT_MODEL`, `RIFT_UPDATE_CHECK=1` (optional update check). Flags: `--num-ctx` (default 32768), `--auto-compact-threshold` (0.50–0.95, default 0.85), `--max-iterations`, `-c/--continue` (resume last session), `--trace <file>` (append one JSON line per turn — tokens, tool calls, failure counters — for offline analysis; also `RIFT_TRACE`).
 
 ### Persistent mode
 
