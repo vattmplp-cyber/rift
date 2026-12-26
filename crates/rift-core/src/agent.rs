@@ -403,7 +403,11 @@ impl Agent {
     /// estimator budget enforcement uses (system prompt + history + tool
     /// schemas), so the number tracks what the next request will send.
     pub fn context_usage(&self) -> (u64, u64) {
-        let tools = if self.tools_enabled { self.registry.tool_defs() } else { vec![] };
+        let tools = if self.tools_enabled {
+            self.registry.tool_defs()
+        } else {
+            vec![]
+        };
         let overhead = compact::estimate_tokens(
             &serde_json::to_string(&tools).unwrap_or_default(),
         );
@@ -477,7 +481,11 @@ impl Agent {
     /// The trigger is identical, so firing here means the mid-turn check
     /// finds the history already inside budget.
     pub async fn idle_compact(&mut self, tx: &UnboundedSender<AgentEvent>) {
-        let tools = if self.tools_enabled { self.registry.tool_defs() } else { vec![] };
+        let tools = if self.tools_enabled {
+            self.registry.tool_defs()
+        } else {
+            vec![]
+        };
         let overhead = compact::estimate_tokens(&serde_json::to_string(&tools).unwrap_or_default());
         let mut counters = FailureCounters::default();
         self.enforce_budget(overhead, tx, &mut counters).await;
@@ -486,7 +494,11 @@ impl Agent {
     /// User-requested compaction: prune old tool output, then summarize prior
     /// turns while preserving the active turn verbatim.
     pub async fn compact_now(&mut self, tx: &UnboundedSender<AgentEvent>) -> Result<()> {
-        let user_turns = self.messages.iter().filter(|m| m.role == Role::User).count();
+        let user_turns = self
+            .messages
+            .iter()
+            .filter(|m| m.role == Role::User)
+            .count();
         if user_turns < 2 {
             let _ = tx.send(AgentEvent::Info("not enough prior history to compact".into()));
             return Ok(());
@@ -497,12 +509,19 @@ impl Agent {
             &self.cfg.model,
             self.cfg.num_ctx,
             &self.messages,
-        ).await?;
+        )
+        .await?;
         self.messages = rebuilt;
         self.turn_marks.clear();
         let (used, limit) = self.context_usage();
-        let _ = tx.send(AgentEvent::Info(format!("manual compaction complete; pruned {pruned} old output(s)")));
-        let _ = tx.send(AgentEvent::Context { used, limit, source: "calibrated".into() });
+        let _ = tx.send(AgentEvent::Info(format!(
+            "manual compaction complete; pruned {pruned} old output(s)"
+        )));
+        let _ = tx.send(AgentEvent::Context {
+            used,
+            limit,
+            source: "calibrated".into(),
+        });
         Ok(())
     }
 
@@ -619,8 +638,16 @@ impl Agent {
         self.ctx
             .refresh_subagent(self.client.clone(), self.cfg.clone());
 
-        let mut tools = if self.tools_enabled { self.registry.tool_defs() } else { vec![] };
-        let mut known = if self.tools_enabled { self.registry.names() } else { vec![] };
+        let mut tools = if self.tools_enabled {
+            self.registry.tool_defs()
+        } else {
+            vec![]
+        };
+        let mut known = if self.tools_enabled {
+            self.registry.names()
+        } else {
+            vec![]
+        };
         let limit = mode
             .as_ref()
             .map_or(self.cfg.max_iterations, |turn| turn.limit);
@@ -861,7 +888,11 @@ impl Agent {
             } else {
                 (estimated_used, "calibrated")
             };
-            let _ = tx.send(AgentEvent::Context { used, limit: ctx_limit, source: source.into() });
+            let _ = tx.send(AgentEvent::Context {
+                used,
+                limit: ctx_limit,
+                source: source.into(),
+            });
 
             // Feed the server's real count back into the estimator (EMA,
             // clamped so one weird call can't poison it).
@@ -1145,7 +1176,11 @@ impl Agent {
                 result_msg.tool_call_id = call.id.clone();
                 self.messages.push(result_msg);
                 let (used, limit) = self.context_usage();
-                let _ = tx.send(AgentEvent::Context { used, limit, source: "calibrated".into() });
+                let _ = tx.send(AgentEvent::Context {
+                    used,
+                    limit,
+                    source: "calibrated".into(),
+                });
             }
 
             // Stuck-turn guard, evaluated once per iteration after its tool
@@ -1540,7 +1575,10 @@ mod tests {
             }
         }
         assert!(saw_done);
-        assert!(saw_tool_context, "context must be refreshed during tool turns");
+        assert!(
+            saw_tool_context,
+            "context must be refreshed during tool turns"
+        );
     }
 
     /// Calls `ls` for the first `tool_rounds` calls (while tools are
