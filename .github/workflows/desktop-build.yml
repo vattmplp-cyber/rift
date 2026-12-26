@@ -1,9 +1,7 @@
 name: desktop-build
 
-# Build rift-desktop bundles on demand (and on desktop/ changes) — kept out
-# of the main release matrix so the CLI release cadence never waits on the
-# heavier Tauri builds. Artifacts land on the run; wiring them into the
-# release itself can come once the app stabilizes.
+# Phase 1 builds the Windows all-in-one NSIS installer with the Rift CLI bundled.
+# It runs on push to this feature branch and can also be started manually.
 on:
   workflow_dispatch:
   push:
@@ -25,10 +23,6 @@ jobs:
         include:
           - os: windows-2022
             bundles: nsis
-          - os: macos-latest
-            bundles: dmg
-          - os: ubuntu-22.04
-            bundles: appimage,deb
     steps:
       - uses: actions/checkout@v7
 
@@ -74,4 +68,4 @@ jobs:
             desktop/src-tauri/target/release/bundle/**/*.dmg
             desktop/src-tauri/target/release/bundle/**/*.AppImage
             desktop/src-tauri/target/release/bundle/**/*.deb
-          if-no-files-found: warn
+          if-no-files-found: error
