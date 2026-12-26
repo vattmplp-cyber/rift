@@ -140,7 +140,11 @@ fn event_json(ev: &AgentEvent) -> Value {
                 "tokens_per_sec": s.tokens_per_sec,
             },
         }),
-        AgentEvent::Context { used, limit, source } => {
+        AgentEvent::Context {
+            used,
+            limit,
+            source,
+        } => {
             json!({"event": "context", "used": used, "limit": limit, "source": source})
         }
         AgentEvent::Usage { prompt_tokens, completion_tokens, cache_hits, reasoning_tokens, tokens_per_sec } => {
@@ -422,24 +426,40 @@ pub async fn run_serve(
                     agent.idle_compact(&turn_ev).await;
                     // Post-compaction context gauge for the consumer's UI.
                     let (used, limit) = agent.context_usage();
-                    let _ = turn_ev.send(AgentEvent::Context { used, limit, source: "calibrated".into() });
+                    let _ = turn_ev.send(AgentEvent::Context {
+                        used,
+                        limit,
+                        source: "calibrated".into(),
+                    });
                 }
                 ServeCmd::Compact => {
                     if let Err(e) = agent.compact_now(&turn_ev).await {
-                        let _ = turn_ev.send(AgentEvent::Warning(format!("manual compaction failed: {e:#}")));
-                    } else if let Err(e) = store.save(&agent.cfg.model, &cwd_save, &agent.messages) {
-                        let _ = turn_ev.send(AgentEvent::Warning(format!("session save after compact failed: {e:#}")));
+                        let _ = turn_ev.send(AgentEvent::Warning(format!(
+                            "manual compaction failed: {e:#}"
+                        )));
+                    } else if let Err(e) =
+                        store.save(&agent.cfg.model, &cwd_save, &agent.messages)
+                    {
+                        let _ = turn_ev.send(AgentEvent::Warning(format!(
+                            "session save after compact failed: {e:#}"
+                        )));
                     }
                 }
                 ServeCmd::SetToolsEnabled(enabled) => {
                     agent.set_tools_enabled(enabled);
                     emit(json!({"event":"tools_changed","enabled":enabled}));
                     let (used, limit) = agent.context_usage();
-                    let _ = turn_ev.send(AgentEvent::Context { used, limit, source: "calibrated".into() });
+                    let _ = turn_ev.send(AgentEvent::Context {
+                        used,
+                        limit,
+                        source: "calibrated".into(),
+                    });
                 }
                 ServeCmd::SetAutoCompactThreshold(threshold) => {
                     agent.set_auto_compact_threshold(threshold);
-                    emit(json!({"event":"auto_compact_threshold_changed","value":agent.auto_compact_threshold()}));
+                    emit(
+                        json!({"event":"auto_compact_threshold_changed","value":agent.auto_compact_threshold()}),
+                    );
                 }
                 ServeCmd::TrustPlugin(p) => {
                     let key = rift_core::plugins::trust_key(&p);
@@ -493,7 +513,11 @@ pub async fn run_serve(
                             // The switch may have adopted/clamped the budget:
                             // refresh the consumer's context gauge.
                             let (used, limit) = agent.context_usage();
-                            let _ = turn_ev.send(AgentEvent::Context { used, limit, source: "calibrated".into() });
+                            let _ = turn_ev.send(AgentEvent::Context {
+                                used,
+                                limit,
+                                source: "calibrated".into(),
+                            });
                         }
                         Err(e) => {
                             let _ = turn_ev
@@ -547,7 +571,9 @@ pub async fn run_serve(
         // of probing (unknown commands warn into the user's chat).
         "commands": COMMANDS,
     }));
-    emit(json!({"event": "context", "used": initial_used, "limit": num_ctx, "source":"calibrated"}));
+    emit(
+        json!({"event": "context", "used": initial_used, "limit": num_ctx, "source":"calibrated"}),
+    );
     if !resumed.is_empty() {
         // Replay user/assistant exchanges so a resumed session renders its
         // prior conversation (tool/system traffic stays out — the consumer
