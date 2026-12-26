@@ -316,7 +316,7 @@ struct Cli {
     /// Sampling temperature, low = reliable tool calling [default: 0.2, or `temperature` in config]
     #[arg(long)]
     temp: Option<f64>,
-    /// Reasoning effort for thinking models: minimal|low|medium|high|xhigh|max
+    /// Reasoning effort for thinking models: none|minimal|low|medium|high|xhigh|max
     /// [default: the model's own, or `effort` in config]
     #[arg(long)]
     effort: Option<String>,
