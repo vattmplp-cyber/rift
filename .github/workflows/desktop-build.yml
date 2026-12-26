@@ -4,6 +4,7 @@ name: desktop-build
 # Artifact upload is required: a green job without an NSIS installer is a failure.
 # The workspace test, Clippy and fmt gates run before the CLI sidecar build.
 # Keep every new AgentEvent consumer covered before producing a downloadable installer.
+# Final formatting pass follows the workspace tests and Clippy gates.
 # It runs on push to this feature branch and can also be started manually.
 on:
   workflow_dispatch:
