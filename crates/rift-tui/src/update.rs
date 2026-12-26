@@ -3,8 +3,8 @@
 //! The startup check is deliberately quiet: at most one network call per
 //! 24h (cached in ~/.local/share/rift/update-check.json), a short timeout,
 //! and every failure path is a silent no-op — a local-first tool must never
-//! nag or stall because the machine is offline. RIFT_NO_UPDATE_CHECK=1
-//! disables it entirely.
+//! nag or stall because the machine is offline. The check is strictly opt-in
+//! via RIFT_UPDATE_CHECK=1.
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
