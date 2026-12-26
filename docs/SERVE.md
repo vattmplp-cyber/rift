@@ -50,6 +50,9 @@ stdin EOF → process exits (in-flight turn cancelled, session saved)
 | `list_models` | — | (added in 2.6.3) Requests every model rift can currently reach — the default host's list plus each configured provider's, as `provider/model` strings ready for `set_model`. Answered with a `models` event; unreachable servers are skipped after a short probe. Safe any time, including mid-turn. |
 | `set_model` | `model`: string | (added in 2.6.3) Live model switch on the same conversation — the preflight-and-swap of the TUI's `/model` (tools-capability check, num_ctx clamp/adopt). Acked with `model_changed` (+ a fresh `context` event); failure is a `warning`. Rejected with a `warning` mid-turn. |
 | `set_approval` | `approve`: bool | (added in 2.6.6) Approval mode — the TUI's `/approve` … `/yolo` over the wire. `approve:false` stops the prompts entirely: write/edit/bash apply as the model calls them, no `edit_review` is raised (there is nothing left to decide), and `ask` rules are suppressed too — it is all-or-nothing by design (2.7.0; before that `ask` rules still prompted). `deny` rules are unaffected: they refuse outright rather than asking. Acked with `approval_changed`; a missing/non-boolean `approve` is a `warning`. Safe mid-turn (it is one shared flag, read per gated action); a prompt already on screen still needs its answer. |
+| `compact` | — | Runs prune + history summarization while idle; emits refreshed `context`. Rejected during a turn. |
+| `set_tools_enabled` | `enabled`: bool | Includes or omits tool schemas from subsequent requests; acknowledged by `tools_changed`. Rejected during a turn. |
+| `set_auto_compact_threshold` | `value`: number | Sets automatic compaction trigger (0.50–0.95 of `num_ctx`); acknowledged by `auto_compact_threshold_changed`. |
 
 Unknown commands produce a `warning` event; malformed JSON lines likewise.
 Feature-detect via `commands` in `ready` rather than probing — an unknown
@@ -68,7 +71,8 @@ Turn flow:
 | `tool_result` | `name`, `ok`, `preview` | Tool finished; `preview` is a short result excerpt. |
 | `edit_diff` | `path`, `added`, `removed`, `diff`: [string] | A write/edit was applied (added in 2.6, additive): `diff` is a capped ± preview of the change (`@@ line N @@` context markers, `-old`, `+new` lines), `added`/`removed` precomputed for slim headers. Emitted right after the corresponding `tool_result`. |
 | `plan` | `items`: [{`text`,`done`}] | The agent's live checklist; replaces the previous plan. |
-| `done` | `stats`: {`iterations`, `prompt_tokens`, `billed_prompt_tokens`, `output_tokens`, `duration_ms`, `tokens_per_sec`} | **Always ends a turn**, success or error. |
+| `done` | `stats`: {`iterations`, `prompt_tokens`, `billed_prompt_tokens`, `output_tokens`, `cache_hits`, `reasoning_tokens`, `duration_ms`, `tokens_per_sec`} | **Always ends a turn**, success or error. |
+| `usage` | `prompt_tokens`, `completion_tokens`, `cache_hits`, `reasoning_tokens`, `tokens_per_sec` | Latest provider usage details, when reported. |
 
 Interaction:
 
@@ -82,9 +86,11 @@ Session and status:
 
 | event | fields | notes |
 |---|---|---|
-| `ready` | `model`, `session`, `cwd`, `version`, `protocol_version`, `num_ctx`, `approve`, `skills`: [{`name`,`description`}], `commands`: [string] | First event after spawn. `skills` (added in 2.0, additive) lists what `/skill:<name>` prompts can invoke — skills and plugin commands — so consumers can offer completion. `commands` (added in 2.6.3, additive) is the command set this build accepts — gate optional UI (model picker, live switch) on it. `approve` (added in 2.6.6, additive) is the approval mode rift started with (config + `--approve`), so a consumer's toggle opens in the right state. |
+| `ready` | `model`, `session`, `cwd`, `version`, `protocol_version`, `num_ctx`, `approve`, `tools_enabled`, `auto_compact_threshold`, `skills`: [{`name`,`description`}], `commands`: [string] | First event after spawn. `skills` (added in 2.0, additive) lists what `/skill:<name>` prompts can invoke — skills and plugin commands — so consumers can offer completion. `commands` (added in 2.6.3, additive) is the command set this build accepts — gate optional UI (model picker, live switch) on it. `approve` (added in 2.6.6, additive) is the approval mode rift started with (config + `--approve`), so a consumer's toggle opens in the right state. |
 | `capabilities` | `protocol_version`, `edit_review`, `approve` | Acknowledges `hello` with the effective capability set. `approve` (added in 2.6.6) echoes the current approval mode. |
-| `context` | `used`, `limit` | Context-window occupancy; sent at startup and after each turn's idle compaction. |
+| `context` | `used`, `limit`, `source` | Context occupancy; source is `exact` for provider prompt usage or `calibrated` for the running estimate. Emitted at startup, after inferences/tool steps and after compaction. |
+| `tools_changed` | `enabled` | Effective all-tools switch state. |
+| `auto_compact_threshold_changed` | `value` | Effective auto-compaction threshold. |
 | `sessions` | `items`: [{`path`, `title`, `saved_at`, `cwd`, `model`, `turns`}] | Answer to `list_sessions` (added in 2.4, additive). Every saved session, newest first; `title` is the first user message, `saved_at` a Unix timestamp. Reopen one with `--resume <path>`. |
 | `models` | `models`: [string], `current` | Answer to `list_models` (added in 2.6.3, additive). Every reachable model in `set_model`-ready form; `current` is the addressable name of the model in use. |
 | `model_changed` | `model`, `num_ctx`, `note` | A `set_model` succeeded (added in 2.6.3, additive): same conversation, new model. `note` describes any context-budget adjustment (may be empty); a `context` event follows with the fresh gauge. |
