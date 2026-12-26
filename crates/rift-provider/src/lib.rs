@@ -188,6 +188,10 @@ pub struct ChatStats {
     pub total_duration: u64,
     /// nanoseconds
     pub eval_duration: u64,
+    /// Provider-reported prompt cache reuse, when available.
+    pub cache_hits: u64,
+    /// Provider-reported reasoning tokens, when available.
+    pub reasoning_tokens: u64,
 }
 
 impl ChatStats {
