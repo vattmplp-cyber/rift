@@ -737,9 +737,13 @@ mod tests {
             "completion_tokens": 300,
             "prompt_tokens_details": {"cached_tokens": 900},
             "completion_tokens_details": {"reasoning_tokens": 120}
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(usage.prompt_tokens_details.unwrap().cached_tokens, 900);
-        assert_eq!(usage.completion_tokens_details.unwrap().reasoning_tokens, 120);
+        assert_eq!(
+            usage.completion_tokens_details.unwrap().reasoning_tokens,
+            120
+        );
     }
 
     #[test]
