@@ -434,6 +434,8 @@ pub async fn run_serve(
                 ServeCmd::SetToolsEnabled(enabled) => {
                     agent.set_tools_enabled(enabled);
                     emit(json!({"event":"tools_changed","enabled":enabled}));
+                    let (used, limit) = agent.context_usage();
+                    let _ = turn_ev.send(AgentEvent::Context { used, limit, source: "calibrated".into() });
                 }
                 ServeCmd::SetAutoCompactThreshold(threshold) => {
                     agent.set_auto_compact_threshold(threshold);
