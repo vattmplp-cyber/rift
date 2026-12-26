@@ -621,9 +621,9 @@ impl Agent {
 
         let mut tools = if self.tools_enabled { self.registry.tool_defs() } else { vec![] };
         let mut known = if self.tools_enabled { self.registry.names() } else { vec![] };
-        let limit: usize = mode
-            .as_ref()
-            .map_or(self.cfg.max_iterations, |turn| turn.limit);
+        let limit: usize = mode.as_ref().map_or(self.cfg.max_iterations, |turn| {
+            usize::try_from(turn.limit).unwrap_or(self.cfg.max_iterations)
+        });
         if mode.is_some() && self.tools_enabled {
             tools.push(PersistentTurn::tool());
             known.push(SLEEP.into());
